@@ -1,7 +1,8 @@
 """Blokada tabletu (tryb kiosku) i wyjście z aplikacji.
 
 Blokada: aplikacja przypina się do ekranu (Android startLockTask - "przypinanie ekranu"):
-Home, lista ostatnich aplikacji i pasek powiadomień nie wyprowadzają z aplikacji. Przyciski
+Home, lista ostatnich aplikacji i pasek powiadomień nie wyprowadzają z aplikacji. Wyjątek
+to gry z EXTERNAL_APPS (właściciel urządzenia dopisuje je do dozwolonych). Przyciski
 Wstecz i Menu obsługuje GamesHost (zawsze bez reakcji). Przy pierwszym przypięciu Android
 pyta "Przypiąć aplikację?" - trzeba potwierdzić; na tabletach z aplikacją jako
 właścicielem urządzenia (device owner, tylko Kiosk dzieci - klasa AdminReceiver) przypięcie
@@ -24,6 +25,9 @@ from kivy.uix.modalview import ModalView
 from kivy.utils import platform
 
 EXIT_PRESSES = 3
+# gry instalowane osobno (APK), które wolno uruchomić w trybie kiosku - kafelki w menu Gry
+# (GameTile z package, GamesHost.launch_app); po wyjściu z gry wraca kiosk
+EXTERNAL_APPS = ["com.agateau.tinywheels.android"]     # Pixel Wheels - wyścigi (F-Droid)
 RELOCK_SECONDS = 2.0            # po powrocie do aplikacji przypięcie wraca po chwili
 RELEASE_FLAG = "zwolnij_kiosk"  # plik w katalogu plików aplikacji: koniec właściciela urządzenia
 ANDROID = platform == "android"
@@ -65,7 +69,7 @@ def _owner_setup(activity) -> bool:
             dpm.clearDeviceOwnerApp(pkg)
             return False
         if not _state["owner"]:
-            dpm.setLockTaskPackages(admin, [pkg])
+            dpm.setLockTaskPackages(admin, [pkg] + EXTERNAL_APPS)
             home = IntentFilter(Intent.ACTION_MAIN)
             home.addCategory(Intent.CATEGORY_HOME)
             home.addCategory(Intent.CATEGORY_DEFAULT)

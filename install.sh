@@ -6,7 +6,8 @@
 #           albo z opcji --child=Imię)
 # Każdy tablet dostaje swój tablet.json (imię pod zegarami, nazwa tabletu w sieci).
 # Po instalacji: zgoda na mikrofon, aplikacja jako ekran główny, przypinanie ekranu,
-# piosenki (tylko nowe i zmienione pliki), uruchomienie.
+# gry z osobnych APK (EXTRA_APKS, plik <pakiet>_<versionCode>.apk), piosenki (tylko nowe
+# i zmienione pliki), uruchomienie.
 # Opcje:
 #   --reinstall    gdy na tablecie jest wersja z innym podpisem: odinstaluj i zainstaluj od nowa
 #                  (znikają dane aplikacji na tablecie, także wgrane pliki)
@@ -17,6 +18,8 @@ set -uo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 ADB=${ADB:-/mnt/c/KreionAI/aae_ai_local_data/misc/android_tools/platform-tools/adb.exe}
 MUSIC_SRC=${MUSIC_SRC:-/mnt/c/KreionAI/aae_ai_local_data/media/audio/muzyka_dzieci}
+# gry instalowane osobno (APK z F-Droid) - pakiety jak w dzieci/kiosklock.py EXTERNAL_APPS
+EXTRA_APKS=${EXTRA_APKS:-/mnt/c/KreionAI/aae_ai_local_data/misc/pixelwheels}
 
 # Tablety dzieci: "adres:port Imię" (Galaxy Tab 3, LineageOS). Pusty adres - tablet pomijany.
 TABLETS=(
@@ -114,6 +117,23 @@ install_one() {
     fi
     rm -f "$TJ"
   fi
+  # gry z osobnych APK (Pixel Wheels): instalacja tylko nowszej wersji niż na tablecie
+  local EXTRA EPKG EVER CUR
+  for EXTRA in "$EXTRA_APKS"/*.apk; do
+    [ -f "$EXTRA" ] || continue
+    EPKG=$(basename "$EXTRA" .apk); EVER=${EPKG##*_}; EPKG=${EPKG%_*}
+    CUR=$(timeout 20 "$ADB" -s "$DEV" shell dumpsys package "$EPKG" 2>/dev/null \
+          | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
+    if [ "${CUR:-0}" -lt "$EVER" ] 2>/dev/null; then
+      if timeout 300 "$ADB" -s "$DEV" install -r -g "$(wslpath -w "$EXTRA")" 2>&1 | grep -q Success; then
+        echo "GRA_OK $EPKG $EVER"
+      else
+        echo "Nie udało się zainstalować gry $EPKG"
+      fi
+    else
+      echo "GRA_JEST $EPKG $CUR"
+    fi
+  done
   local PUSH=tools/push_music.sh
   if [ "$MUSIC" = 1 ] && [ -d dzieci/music ] && [ -f "$PUSH" ] && [ -d "$MUSIC_SRC" ]; then
     echo "== piosenki"

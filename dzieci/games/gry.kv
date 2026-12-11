@@ -1,5 +1,7 @@
 #:import icons kiosk.icons
 #:import paint dzieci.games.paint
+#:import mastermind dzieci.games.mastermind
+#:import host dzieci.games.host
 
 # Ekrany gier - wspólne dla Kiosku dzieci i HA Intercom. Aplikacja wstawia je do swojego
 # ScreenManagera (GamesScreen, TicTacToeScreen, CheckersScreen, ChessScreen, DiceScreen,
@@ -13,15 +15,16 @@
 # Material Design Icons: account (1 gracz), account-multiple (2 graczy), lan (sieć)
 #:set MODE_GLYPH {1: 0xF0004, 2: 0xF000E, 0: 0xF0317}
 
-# Kafelek gry w siatce: obrazek i nazwa
+# Kafelek gry w siatce: obrazek i nazwa; package - gra zainstalowana jako osobna aplikacja
 <GameTile@ButtonBehavior+BoxLayout>:
     image: ""
     title: ""
     target: ""
+    package: ""
     orientation: "vertical"
     padding: 18
     spacing: 10
-    on_release: app.nav(self.target)
+    on_release: host.launch_app(self.package) if self.package else app.nav(self.target)
     canvas.before:
         Color:
             rgba: GRY_TILE_DOWN if self.state == "down" else GRY_TILE
@@ -34,7 +37,8 @@
         fit_mode: "contain"
     Label:
         text: root.title
-        font_size: "23sp"
+        # długa nazwa bez spacji (Przesuwanka) mniejszą czcionką - nie łamie się w środku słowa
+        font_size: "23sp" if len(root.title) < 11 or " " in root.title else "19sp"
         bold: True
         color: GRY_TEXT
         halign: "center"
@@ -228,7 +232,7 @@
                 bold: True
                 color: GRY_WARM
         GridLayout:
-            cols: 6
+            cols: 7
             padding: [30, 16, 30, 30]
             spacing: 22
             GameTile:
@@ -275,6 +279,38 @@
                 image: "gra_pilkarzyki.png"
                 title: "Piłkarzyki"
                 target: "football"
+            GameTile:
+                image: "gra_czworki.png"
+                title: "Czwórki"
+                target: "connect4"
+            GameTile:
+                image: "gra_reversi.png"
+                title: "Reversi"
+                target: "reversi"
+            GameTile:
+                image: "gra_memory.png"
+                title: "Memory"
+                target: "memory"
+            GameTile:
+                image: "gra_sudoku.png"
+                title: "Sudoku"
+                target: "sudoku"
+            GameTile:
+                image: "gra_przesuwanka.png"
+                title: "Przesuwanka"
+                target: "slide"
+            GameTile:
+                image: "gra_mastermind.png"
+                title: "Zgadnij kolory"
+                target: "mastermind"
+            GameTile:
+                image: "gra_labirynt.png"
+                title: "Labirynt"
+                target: "maze"
+            GameTile:
+                image: "gra_wyscigi.png"
+                title: "Wyścigi"
+                package: "com.agateau.tinywheels.android"
 
 <TicTacToeScreen@Screen>:
     name: "tictactoe"
@@ -705,3 +741,290 @@
             id: football
         GameStatus:
             text: football.status
+
+# --- gry logiczne (Czwórki, Reversi, Memory, Sudoku, Przesuwanka, Zgadnij kolory, Labirynt) ---
+<Connect4Screen@Screen>:
+    name: "connect4"
+    BoxLayout:
+        orientation: "vertical"
+        GameBar:
+            title: "Czwórki"
+            ModeButton:
+                game: c4
+                players: 1
+                active: c4.players == 1
+            ModeButton:
+                game: c4
+                players: 2
+                active: c4.players == 2
+            ModeButton:
+                game: c4
+                players: 0
+                active: c4.players == 0 and c4.link == "ha"
+            ModeButton:
+                game: c4
+                players: 0
+                link: "direct"
+                active: c4.players == 0 and c4.link == "direct"
+            BarButton:
+                text: "Nowa gra"
+                on_release: c4.restart()
+        Connect4:
+            id: c4
+        GameStatus:
+            text: c4.status
+
+<ReversiScreen@Screen>:
+    name: "reversi"
+    BoxLayout:
+        orientation: "vertical"
+        GameBar:
+            title: "Reversi"
+            ModeButton:
+                game: rev
+                players: 1
+                active: rev.players == 1
+            ModeButton:
+                game: rev
+                players: 2
+                active: rev.players == 2
+            ModeButton:
+                game: rev
+                players: 0
+                active: rev.players == 0 and rev.link == "ha"
+            ModeButton:
+                game: rev
+                players: 0
+                link: "direct"
+                active: rev.players == 0 and rev.link == "direct"
+            BarButton:
+                text: "Nowa gra"
+                on_release: rev.restart()
+        Reversi:
+            id: rev
+        GameStatus:
+            text: rev.status
+            font_size: "28sp"
+
+<MemoryScreen@Screen>:
+    name: "memory"
+    BoxLayout:
+        orientation: "vertical"
+        GameBar:
+            title: "Memory"
+            ModeButton:
+                game: mem
+                players: 1
+                active: mem.players == 1
+            ModeButton:
+                game: mem
+                players: 2
+                active: mem.players == 2
+            BarButton:
+                text: "Mniej kart" if mem.big else "Więcej kart"
+                size: 190, 64
+                on_release: mem.toggle_size()
+            BarButton:
+                text: "Nowa gra"
+                size: 170, 64
+                on_release: mem.restart()
+        Memory:
+            id: mem
+            players: 1
+        GameStatus:
+            text: mem.status
+
+<SudokuScreen@Screen>:
+    name: "sudoku"
+    BoxLayout:
+        orientation: "vertical"
+        GameBar:
+            title: "Sudoku"
+            BarButton:
+                text: "Plansza {0}x{0}".format(int(sud.n))
+                size: 220, 64
+                on_release: sud.next_level()
+            BarButton:
+                text: "Nowa gra"
+                on_release: sud.restart()
+        BoxLayout:
+            padding: [10, 0, 10, 0]
+            Sudoku:
+                id: sud
+                players: 1
+                pad: sud_pad
+            AnchorLayout:
+                size_hint_x: None
+                width: 360
+                GridLayout:
+                    id: sud_pad
+                    cols: 2
+                    spacing: 14
+                    size_hint: None, None
+                    size: self.minimum_size
+        GameStatus:
+            text: sud.status
+
+<SlideScreen@Screen>:
+    name: "slide"
+    BoxLayout:
+        orientation: "vertical"
+        GameBar:
+            title: "Przesuwanka"
+            BarButton:
+                text: "Plansza 3x3" if slide.big else "Plansza 4x4"
+                size: 210, 64
+                on_release: slide.toggle_size()
+            BarButton:
+                text: "Nowa gra"
+                on_release: slide.restart()
+        SlidePuzzle:
+            id: slide
+            players: 1
+        GameStatus:
+            text: slide.status
+
+# Kolor do wyboru w Zgadnij kolory (Mastermind)
+<MMColor@ButtonBehavior+Widget>:
+    index: 0
+    rgba: (1, 1, 1, 1)
+    size_hint: None, None
+    size: 76, 76
+    canvas:
+        Color:
+            rgba: (1, 1, 1, 0.9) if self.state == "down" else (0, 0, 0, 0)
+        Ellipse:
+            pos: self.pos
+            size: self.size
+        Color:
+            rgba: self.rgba
+        Ellipse:
+            pos: self.x + 5, self.y + 5
+            size: self.width - 10, self.height - 10
+
+<MastermindScreen@Screen>:
+    name: "mastermind"
+    BoxLayout:
+        orientation: "vertical"
+        GameBar:
+            title: "Zgadnij kolory"
+            ModeButton:
+                game: mmind
+                players: 1
+                active: mmind.players == 1
+            ModeButton:
+                game: mmind
+                players: 2
+                active: mmind.players == 2
+            ModeButton:
+                game: mmind
+                players: 0
+                active: mmind.players == 0 and mmind.link == "ha"
+            ModeButton:
+                game: mmind
+                players: 0
+                link: "direct"
+                active: mmind.players == 0 and mmind.link == "direct"
+            BarButton:
+                text: "Nowa gra"
+                on_release: mmind.restart()
+        BoxLayout:
+            Mastermind:
+                id: mmind
+                players: 1
+            AnchorLayout:
+                size_hint_x: None
+                width: 420
+                BoxLayout:
+                    orientation: "vertical"
+                    spacing: 18
+                    size_hint: None, None
+                    size: 380, 400
+                    GridLayout:
+                        cols: 3
+                        spacing: 22
+                        size_hint: None, None
+                        size: 272, 174
+                        pos_hint: {"center_x": 0.5}
+                        MMColor:
+                            rgba: mastermind.COLORS[0]
+                            on_release: mmind.pick(0)
+                        MMColor:
+                            rgba: mastermind.COLORS[1]
+                            on_release: mmind.pick(1)
+                        MMColor:
+                            rgba: mastermind.COLORS[2]
+                            on_release: mmind.pick(2)
+                        MMColor:
+                            rgba: mastermind.COLORS[3]
+                            on_release: mmind.pick(3)
+                        MMColor:
+                            rgba: mastermind.COLORS[4]
+                            on_release: mmind.pick(4)
+                        MMColor:
+                            rgba: mastermind.COLORS[5]
+                            on_release: mmind.pick(5)
+                    AnchorLayout:
+                        size_hint_y: None
+                        height: 80
+                        BarButton:
+                            text: "Cofnij"
+                            size: 240, 72
+                            on_release: mmind.back()
+                    AnchorLayout:
+                        size_hint_y: None
+                        height: 90
+                        BarButton:
+                            text: "Gotowe" if mmind.phase == "set" else "Sprawdź"
+                            size: 240, 84
+                            font_size: "30sp"
+                            on_release: mmind.submit()
+        GameStatus:
+            text: mmind.status
+            font_size: "26sp"
+
+<MazeScreen@Screen>:
+    name: "maze"
+    BoxLayout:
+        orientation: "vertical"
+        GameBar:
+            title: "Labirynt"
+            BarButton:
+                text: "Nowy labirynt"
+                size: 220, 64
+                on_release: maze.new_maze()
+            BarButton:
+                text: "Od początku"
+                size: 210, 64
+                on_release: maze.restart()
+        BoxLayout:
+            padding: [10, 0, 0, 0]
+            Maze:
+                id: maze
+            AnchorLayout:
+                size_hint_x: None
+                width: 400
+                GridLayout:
+                    cols: 3
+                    spacing: 8
+                    size_hint: None, None
+                    size: 370, 370
+                    PadGap:
+                    PadButton:
+                        code: 0xF0143
+                        on_press: maze.move("up")
+                    PadGap:
+                    PadButton:
+                        code: 0xF0141
+                        on_press: maze.move("left")
+                    PadGap:
+                    PadButton:
+                        code: 0xF0142
+                        on_press: maze.move("right")
+                    PadGap:
+                    PadButton:
+                        code: 0xF0140
+                        on_press: maze.move("down")
+                    PadGap:
+        GameStatus:
+            text: maze.status

@@ -20,6 +20,9 @@ from pathlib import Path
 
 IS_ANDROID = "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ
 os.environ.setdefault("KIVY_NO_ARGS", "1")
+# Przycisk Wstecz tabletu: SDL nie przekazuje go Androidowi (bez tego system sam chowa
+# aplikację, zanim zareaguje Kivy); w aplikacji obsługuje go GamesHost - bez żadnej reakcji
+os.environ["SDL_ANDROID_TRAP_BACK_BUTTON"] = "1"
 if IS_ANDROID:
     # układ w pikselach jak w kiosku - bez skalowania DPI
     os.environ.setdefault("KIVY_METRICS_DENSITY", "1")
@@ -53,6 +56,7 @@ from dzieci.announce import DayAnnouncer  # noqa: E402
 from dzieci.speech import ClockSpeech  # noqa: E402
 from dzieci.display import Display  # noqa: E402
 from dzieci.games import chess, checkers, dice, dots, football, paint, pdots, ships, snake, tetris, tictactoe  # noqa: E402,F401 - klasy gier dla gry.kv
+from dzieci.games import connect4, mastermind, maze, memory, reversi, slide, sudoku  # noqa: E402,F401 - gry logiczne
 from dzieci.games.board import DotStatus  # noqa: E402,F401 - widżet statusu dla gry.kv
 from dzieci.games.host import GamesHost  # noqa: E402
 from dzieci.music import MusicPlayer  # noqa: E402

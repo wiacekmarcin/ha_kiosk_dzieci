@@ -231,6 +231,222 @@ def draw(pc):
         pc.on_touch_up(t)
 
 
+def logic_game_steps(app, sm):
+    """Kroki testu gier logicznych: Czwórki, Reversi, Memory, Sudoku, Przesuwanka,
+    Zgadnij kolory, Labirynt (zasady, komputer, tryb sieciowy, koniec gry)."""
+    from collections import deque
+    from dzieci.games import connect4, mastermind, maze, reversi, sudoku
+
+    def valid_sudoku(grid, n):
+        br, bc, _ = sudoku.LEVELS[n]
+        want = set(range(1, n + 1))
+        rows = all(set(row) == want for row in grid)
+        cols = all({grid[r][c] for r in range(n)} == want for c in range(n))
+        boxes = all({grid[r][c] for r in range(R, R + br) for c in range(C, C + bc)} == want
+                    for R in range(0, n, br) for C in range(0, n, bc))
+        return rows and cols and boxes
+
+    def sudoku_ok():
+        for n in (4, 6, 9):
+            puzzle, sol = sudoku.make_puzzle(n)
+            br, bc, _ = sudoku.LEVELS[n]
+            check(valid_sudoku(sol, n), f"sudoku {n}x{n}: rozwiązanie łamie zasady")
+            check(sudoku.count_solutions(puzzle, n, br, bc) == 1,
+                  f"sudoku {n}x{n}: zagadka bez jednoznacznego rozwiązania")
+            check(sum(1 for row in puzzle for v in row if not v) >= {4: 6, 6: 12, 9: 35}[n],
+                  f"sudoku {n}x{n}: za mało pustych pól")
+
+    def sudoku_play():
+        s = GAMES["sudoku"]
+        s.n = 6
+        check(s.SIZE == 6 and len(s.pad.children) == 7, "sudoku: panel cyfr 6x6")
+        empties = [(r, c) for r in range(6) for c in range(6) if not s.puzzle[r][c]]
+        r, c = empties[0]
+        s.tap(r, c)
+        s.enter(s.solution[r][c] % 6 + 1)          # zła cyfra - czerwona, licznik błędów
+        check("Błędne: 1" in s.status, f"sudoku: brak błędu ({s.status})")
+        for r, c in empties:
+            s.tap(r, c)
+            s.enter(s.solution[r][c])
+        check(s.finished and "Brawo" in s.status, f"sudoku: koniec ({s.status})")
+        s.n = 4
+        check(len(s.pad.children) == 5, "sudoku: panel owoców 4x4")
+
+    def memory_play():
+        m = GAMES["memory"]
+        m.players = 1
+        m.new_game()
+        a = 0
+        b = next(i for i in range(1, 16) if m.cards[i] == m.cards[0])
+        x = next(i for i in range(1, 16) if m.cards[i] != m.cards[0])
+        m.tap(*divmod(a, 4))
+        m.tap(*divmod(b, 4))
+        check(len(m.found) == 2 and m.moves == 1, "memory: para nie znaleziona")
+        y = next(i for i in range(16) if i not in m.found and i != x and m.cards[i] != m.cards[x])
+        m.tap(*divmod(x, 4))
+        m.tap(*divmod(y, 4))
+        check(len(m.open) == 2 and m._hide is not None, "memory: różne karty nie czekają")
+        m._hide.cancel()
+        m._cover(x, y)
+        check(not m.open, "memory: karty się nie zakryły")
+        for card in set(m.cards):                   # reszta par po kolei
+            idx = [i for i, v in enumerate(m.cards) if v == card and i not in m.found]
+            if len(idx) == 2:
+                m.tap(*divmod(idx[0], 4))
+                m.tap(*divmod(idx[1], 4))
+        check(m.finished and "Brawo" in m.status, f"memory: koniec ({m.status})")
+        m.toggle_size()
+        check(m.SIZE == 6 and len(m.cards) == 36, "memory: plansza 6x6")
+        m.toggle_size()
+
+    def slide_play():
+        p = GAMES["slide"]
+        p.big = False
+        p.tiles = [1, 2, 3, 4, 5, 6, 7, 0, 8]
+        p.finished = False
+        p.tap(0, 2)                                 # nie w rzędzie ani kolumnie pustego pola
+        check(p.tiles[7] == 0, "przesuwanka: ruch spoza rzędu i kolumny")
+        p.tap(2, 2)
+        check(p.finished and p.moves == 1, "przesuwanka: ułożenie nie rozpoznane")
+        p.big = True
+        check(p.SIZE == 4 and sorted(p.tiles) == list(range(16)) and not p.solved(),
+              "przesuwanka 4x4: złe mieszanie")
+        p.tiles = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 13, 14, 15]
+        p.tap(3, 3)                                 # trzy klocki naraz
+        check(p.solved(), "przesuwanka: przesunięcie kilku klocków")
+        p.big = False
+
+    def maze_ok():
+        n = 9
+        opened = maze.generate(n)
+        edges = sum(len(opened[r][c]) for r in range(n) for c in range(n)) // 2
+        check(edges == n * n - 1, f"labirynt: {edges} przejść zamiast {n * n - 1}")
+        m = GAMES_MAZE()
+        start = (0, 0)
+        prev = {start: None}
+        q = deque([start])
+        while q:
+            r, c = q.popleft()
+            for name in m.opened[r][c]:
+                dr, dc = maze.DIRS[name]
+                nxt = (r + dr, c + dc)
+                if nxt not in prev:
+                    prev[nxt] = ((r, c), name)
+                    q.append(nxt)
+        check(len(prev) == m.n * m.n, "labirynt: nie wszystkie pola osiągalne")
+        path, node = [], (m.n - 1, m.n - 1)
+        while prev[node]:
+            node, name = prev[node]
+            path.append(name)
+        check(not m.move("up"), "labirynt: wyjście poza planszę")
+        for name in reversed(path):
+            m.move(name)
+        check(m.done and "Brawo" in m.status, f"labirynt: meta ({m.status})")
+        level = m.level
+        m._next.cancel()
+        m._next_level(0)
+        check(m.level == level + 1 and m.n == 7, f"labirynt: poziom 2 ma {m.n}")
+        m.restart()
+
+    def GAMES_MAZE():
+        return sm.get_screen("maze").ids.maze
+
+    c4 = lambda: GAMES["connect4"]          # noqa: E731
+    rev = lambda: GAMES["reversi"]          # noqa: E731
+    mm = lambda: GAMES["mastermind"]        # noqa: E731
+    blocked = [[None] * 7 for _ in range(6)]
+    blocked[5][:3] = [0, 0, 0]
+    return [
+        # Czwórki: pionowa czwórka, komputer blokuje, sieć
+        lambda: app.nav("connect4"),
+        lambda: setattr(c4(), "players", 2),
+        *[lambda col=col: c4().tap(3, col) for col in (0, 1, 0, 1, 0, 1, 0)],
+        lambda: check(c4().finished and len(c4().win_line) == 4
+                      and "Gracz 1" in c4().status, f"czwórki: brak wygranej ({c4().status})"),
+        lambda: check(connect4.choose_column(blocked, 1) == 3, "czwórki: komputer nie blokuje"),
+        lambda: setattr(c4(), "players", 1),
+        *[lambda: c4().tap(3, random.randrange(7)) for _ in range(12)],
+        None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        lambda: setattr(c4(), "players", NETWORK),
+        lambda: app.on_game_event(msg(type="accept", game="connect4", to=app.tablet_name,
+                                      session=app.net.session)),
+        lambda: app.on_game_event(msg(type="ready_ack", game="connect4", to=app.tablet_name,
+                                      session=app.net.session)),
+        lambda: c4().tap(2, 3),
+        lambda: check(app.net.sent[-1].get("move") == [3], f"czwórki: {app.net.sent[-1]}"),
+        lambda: app.on_game_event(msg(type="move", game="connect4", session=app.net.session,
+                                      to=app.tablet_name, move=[4])),
+        lambda: check(c4().grid[5][4] == 1 and c4().current_side() == 0,
+                      "czwórki: ruch z sieci"),
+        lambda: c4().set_mode(2),
+        # Reversi: odwracanie, utrata kolejki liczy się sama, komputer
+        lambda: app.nav("reversi"),
+        lambda: setattr(rev(), "players", 2),
+        lambda: check(len(reversi.legal_moves(rev().grid, 0)) == 4, "reversi: 4 ruchy na start"),
+        lambda: rev().tap(2, 3),
+        lambda: check(reversi.count(rev().grid) == (4, 1) and rev().current_side() == 1,
+                      f"reversi: odwracanie {reversi.count(rev().grid)}"),
+        lambda: rev().tap(0, 0),                    # ruch niedozwolony
+        lambda: check(rev().grid[0][0] is None, "reversi: ruch bez odwracania"),
+        lambda: setattr(rev(), "players", 1),
+        *[lambda: (lambda m: rev().tap(*random.choice(list(m))) if m else None)(
+            reversi.legal_moves(rev().grid, 0)) for _ in range(10)],
+        *[None] * 25,                               # komputer myśli 0,8 s
+        lambda: check(sum(reversi.count(rev().grid)) >= 6 and rev().current_side() == 0,
+                      f"reversi: komputer nie gra {reversi.count(rev().grid)}"),
+        # Memory, Sudoku, Przesuwanka
+        lambda: app.nav("memory"),
+        memory_play,
+        lambda: app.nav("sudoku"),
+        sudoku_ok,
+        sudoku_play,
+        lambda: app.nav("slide"),
+        slide_play,
+        # Zgadnij kolory: ocena, gra z komputerem, dwóch graczy, sieć
+        lambda: check(mastermind.score([0, 1, 2, 3], [0, 2, 1, 5]) == (1, 2), "mastermind: ocena"),
+        lambda: app.nav("mastermind"),
+        lambda: setattr(mm(), "players", 1),
+        lambda: [mm().pick(v) for v in [5, 4, 3, 2] if v not in mm().secret[:0]],
+        lambda: mm().back(),
+        lambda: check(mm().current == [5, 4, 3], "mastermind: Cofnij"),
+        lambda: [mm().current.clear(), [mm().pick(v) for v in mm().secret], mm().submit()],
+        lambda: check(mm().finished and "Wygrywasz" in mm().status,
+                      f"mastermind: odgadnięcie ({mm().status})"),
+        lambda: setattr(mm(), "players", 2),
+        lambda: check(mm().phase == "set" and mm().secret is None, "mastermind 2: faza kodu"),
+        lambda: [[mm().pick(v) for v in (0, 1, 2, 3)], mm().submit()],
+        lambda: check(mm().phase == "guess" and mm().secret == [0, 1, 2, 3]
+                      and mm().current_side() == 1, "mastermind 2: kod nie ustawiony"),
+        *[lambda: [[mm().pick(v) for v in (5, 4, 1, 0)], mm().submit()] for _ in range(10)],
+        lambda: check(mm().finished and "Gracz 1" in mm().status,
+                      f"mastermind 2: 10 prób ({mm().status})"),
+        lambda: setattr(mm(), "players", NETWORK),
+        lambda: app.on_game_event(msg(type="accept", game="mastermind", to=app.tablet_name,
+                                      session=app.net.session)),
+        lambda: app.on_game_event(msg(type="ready_ack", game="mastermind", to=app.tablet_name,
+                                      session=app.net.session)),
+        lambda: [[mm().pick(v) for v in (2, 3, 4, 5)], mm().submit()],
+        lambda: check(app.net.sent[-1].get("move") == [0, 2, 3, 4, 5],
+                      f"mastermind: kod do sieci {app.net.sent[-1]}"),
+        lambda: app.on_game_event(msg(type="move", game="mastermind", session=app.net.session,
+                                      to=app.tablet_name, move=[1, 2, 3, 4, 5])),
+        lambda: check(mm().finished and mm().guesses[-1][1] == 4,
+                      "mastermind: próba z sieci"),
+        lambda: mm().set_mode(1),
+        # Labirynt
+        lambda: app.nav("maze"),
+        maze_ok,
+        # Wyścigi (osobne APK): na PC tylko brak awarii, kafelek z pakietem w siatce gier
+        lambda: check(__import__("dzieci.games.host", fromlist=["launch_app"]).launch_app(
+            "com.agateau.tinywheels.android") is False, "wyścigi: uruchomienie na PC"),
+        lambda: check(any(getattr(w, "package", "") == "com.agateau.tinywheels.android"
+                          for w in sm.get_screen("games").walk()), "wyścigi: brak kafelka"),
+        lambda: check("com.agateau.tinywheels.android"
+                      in __import__("dzieci.kiosklock", fromlist=["EXTERNAL_APPS"]).EXTERNAL_APPS,
+                      "wyścigi: gra spoza listy kiosku"),
+    ]
+
+
 class Smoke(main.DzieciApp):
     def on_start(self):
         sm = self.root.ids.sm
@@ -659,12 +875,16 @@ class Smoke(main.DzieciApp):
                                            to=self.tablet_name, move=[5 * 9 + 4, 4 * 9 + 3])),
             lambda: check(GAMES["football"].ball == (3, 3) and GAMES["football"].current_side() == 0,
                           f"piłkarzyki: ruch z sieci {GAMES['football'].ball}"),
+            *logic_game_steps(self, sm),
             # przyciski Poprzednia / Następna gra i piosenka
-            lambda: self.nav("football"),
+            lambda: self.nav("maze"),
             lambda: __import__("dzieci.games.host", fromlist=["GameBar"]).GameBar.go(1),
             lambda: check(sm.current == "tictactoe", f"następna gra po ostatniej: {sm.current}"),
             lambda: __import__("dzieci.games.host", fromlist=["GameBar"]).GameBar.go(-1),
-            lambda: check(sm.current == "football", f"poprzednia gra: {sm.current}"),
+            lambda: check(sm.current == "maze", f"poprzednia gra: {sm.current}"),
+            lambda: check(self._games_key(None, 27) is True and self._games_key(None, 27, 0, None, [])
+                          is True and sm.current == "maze",
+                          "przycisk Wstecz tabletu nie jest zablokowany"),
             lambda: check(sum(1 for w in sm.get_screen("chess").walk()
                               if type(w).__name__ == "NavButton") == 2,
                           "brak przycisków Poprzednia / Następna na belce"),

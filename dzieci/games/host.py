@@ -24,10 +24,12 @@ from dzieci.games import endgame
 
 # kolejność gier jak w siatce gier - dla przycisków Poprzednia / Następna
 GAME_SCREENS = ("tictactoe", "checkers", "chess", "paint", "dice", "dots", "ships", "pdots",
-                "tetris", "snake", "football")
+                "tetris", "snake", "football", "connect4", "reversi", "memory", "sudoku",
+                "slide", "mastermind", "maze")
 TITLES = {"tictactoe": "kółko i krzyżyk", "checkers": "warcaby", "chess": "szachy",
           "dots": "kropki", "ships": "statki", "pdots": "polskie kropki",
-          "football": "piłkarzyki"}
+          "football": "piłkarzyki", "connect4": "czwórki", "reversi": "reversi",
+          "mastermind": "zgadnij kolory"}
 # Material Design Icons: chevron-left, chevron-right
 PREV_GLYPH, NEXT_GLYPH = 0xF0141, 0xF0142
 
@@ -140,6 +142,52 @@ class NetworkSidePopup(ModalView):
         self._on_select(side)
 
 
+class InfoPopup(ModalView):
+    """Krótki komunikat z przyciskiem OK (np. gra nie jest zainstalowana)."""
+    def __init__(self, text, **kwargs):
+        super().__init__(size_hint=(None, None), size=(640, 300), auto_dismiss=True,
+                         background_color=(0, 0, 0, 0.6), **kwargs)
+        box = BoxLayout(orientation="vertical", padding=28, spacing=24)
+        with box.canvas.before:
+            Color(0.16, 0.19, 0.29, 1)
+            self._bg = RoundedRectangle(radius=[28])
+        box.bind(pos=lambda w, v: setattr(self._bg, "pos", v),
+                 size=lambda w, v: setattr(self._bg, "size", v))
+        box.add_widget(Label(text=text, font_size="30sp", bold=True, halign="center",
+                             color=(1.0, 0.84, 0.40, 1)))
+        ok = Button(text="OK", font_size="34sp", bold=True, background_normal="",
+                    background_color=(0.25, 0.70, 0.25, 1), size_hint_y=None, height=96)
+        ok.bind(on_release=lambda _b: self.dismiss())
+        box.add_widget(ok)
+        self.add_widget(box)
+
+
+def launch_app(package: str) -> bool:
+    """Gra zainstalowana jako osobna aplikacja (kafelek z package w siatce gier). Na tabletach
+    z kioskiem jako właścicielem urządzenia pakiet musi być w kiosklock.EXTERNAL_APPS, inaczej
+    Android nie wpuści go w trybie kiosku. Wyjście z gry wraca do kiosku."""
+    from kivy.utils import platform
+    if platform != "android":
+        Logger.info(f"Gry: {package} uruchamia się tylko na tablecie")
+        return False
+    try:
+        from jnius import autoclass
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        intent = activity.getPackageManager().getLaunchIntentForPackage(package)
+        if intent is None:
+            InfoPopup("Ta gra nie jest zainstalowana\nna tym tablecie").open()
+            return False
+        Intent = autoclass("android.content.Intent")
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        activity.startActivity(intent)
+        Logger.info(f"Gry: uruchomiono {package}")
+        return True
+    except Exception as e:              # noqa: BLE001
+        Logger.warning(f"Gry: nie udało się uruchomić {package}: {e}")
+        InfoPopup("Nie udało się uruchomić gry").open()
+        return False
+
+
 class GamesHost:
     net = None                          # gra przez Home Assistant (GameNet)
     direct = None                       # gra bezpośrednio między tabletami (DirectNet)
@@ -162,7 +210,9 @@ class GamesHost:
         self._ready_timeout = None
         self._join_pending = None
         self._join_timeout = None
-        Window.bind(on_keyboard=self._games_key)
+        # Wstecz i Menu przechwycone już przy naciśnięciu (on_key_down), zanim Kivy wyśle
+        # on_keyboard - jego domyślna obsługa Wstecz na Androidzie chowa aplikację
+        Window.bind(on_key_down=self._games_key, on_keyboard=self._games_key)
 
     def transport(self, msg: dict):
         """Połączenie, którym przyszedł komunikat."""
