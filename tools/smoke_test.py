@@ -68,10 +68,17 @@ class FakeCenter:
             fn({"type": kind, **frame}, None)
 
 
+def press_mode(app, game, players):
+    """Naciśnięcie prawdziwego przycisku trybu z gry.kv (daje WeakProxy planszy, nie widżet)."""
+    screen = app.root.ids.sm.get_screen(game)
+    next(w for w in screen.walk() if type(w).__name__ == "ModeButton"
+         and w.players == players).dispatch("on_release")
+
+
 def go_network(app, game, side=0, first=True):
     """Zgłoszenie do gry, wybór strony (pierwszy gracz) i start partii s1 z drugim tabletem."""
     board, center = GAMES[game], app.net.center
-    app.activate_game_mode(board, NETWORK)
+    press_mode(app, game, NETWORK)
     center.deliver("game_wait", game=game, first=first)
     if first and board.CHOICES:
         app._popup.select(side)
@@ -97,7 +104,7 @@ def network_steps(app):
     return [
         # tryb lokalny: wybór koloru, figury gracza na dole, czarne - zaczyna komputer
         lambda: app.nav("chess"),
-        lambda: app.activate_game_mode(chess, 1),
+        lambda: press_mode(app, "chess", 1),
         lambda: check(popup() == "SidePopup", "szachy: brak wyboru koloru w grze z komputerem"),
         lambda: app._popup.select(1),
         lambda: check(chess.players == 1 and chess.my_side == 1 and not chess.human_turn()
@@ -111,7 +118,7 @@ def network_steps(app):
         lambda: chess.set_mode(2, 0),
         lambda: check(chess.status == f"Ruch: {SIGN[0]}", f"szachy we dwóch: {chess.status!r}"),
         # zgłoszenie i Anuluj
-        lambda: app.activate_game_mode(chess, NETWORK),
+        lambda: press_mode(app, "chess", NETWORK),
         lambda: check(popup() == "NetworkWaitPopup" and center.sent[-1] == {
             "type": "game_request", "game": "chess", "nick": "Mateusz"}, f"zgłoszenie: {center.sent[-1:]}"),
         lambda: app._popup.cancel(),
@@ -120,7 +127,7 @@ def network_steps(app):
         lambda: center.deliver("game_start", game="chess", session="x", side=0, first=True, peer=PEER),
         lambda: check(chess.players == 2 and app.net.session is None, "start po wycofaniu zgłoszenia"),
         # pierwszy gracz wybiera czarne i czeka
-        lambda: app.activate_game_mode(chess, NETWORK),
+        lambda: press_mode(app, "chess", NETWORK),
         lambda: center.deliver("game_wait", game="chess", first=True),
         lambda: check(popup() == "SidePopup", "pierwszy gracz nie wybiera koloru"),
         lambda: app._popup.select(1),
@@ -147,7 +154,7 @@ def network_steps(app):
         lambda: check(chess.status == "Antek zakończył grę" and chess.players == 1
                       and app.net.session is None, f"wyjście drugiego gracza: {chess.status!r}"),
         # drugi gracz: bez wyboru koloru; wyjście z ekranu kończy partię
-        lambda: app.activate_game_mode(chess, NETWORK),
+        lambda: press_mode(app, "chess", NETWORK),
         lambda: center.deliver("game_wait", game="chess", first=False),
         lambda: check(popup() == "NetworkWaitPopup" and "wybiera kolor" in app._popup.info.text,
                       "drugi gracz nie widzi, że pierwszy wybiera"),
@@ -506,6 +513,81 @@ def logic_game_steps(app, sm):
                       "wyścigi: gra spoza listy kiosku"),
         # przycisk domu: krótko - ekran startowy, przytrzymanie 10 s - okno wyjścia
         *hold_home_steps(app),
+        *display_steps(app),
+    ]
+
+
+def display_steps(app):
+    """Klapka tylko przy nagłej ciemności; podgląd z telefonu: stała jasność, dotyk nic,
+    Wstecz wychodzi."""
+    import time as _time
+    from dzieci.display import Display
+    from kiosk import device, screencast
+    from kivy.core.window import Window
+
+    class Saver:
+        blanked = inhibit = False
+
+        def idle_seconds(self):
+            return 999
+
+        def blank(self):
+            self.blanked = True
+
+        def wake(self, _why):
+            self.blanked = False
+
+        def activity(self):
+            pass
+
+    def lid(levels):
+        """Kolejne sekundy światła (lx) -> czy ekran zgasł."""
+        d, saver, now = app.display, Saver(), [1000.0]
+        real = _time.monotonic
+        d._dark_since, d._bright_at, d._sudden, d._cover_blank = None, float("-inf"), False, False
+        try:
+            _time.monotonic = lambda: now[0]
+            for lux in levels:
+                now[0] += 1
+                Display._cover(d, saver, lux)
+        finally:
+            _time.monotonic = real
+            d._dark_since, d._cover_blank = None, False
+        return saver.blanked
+
+    cast = lambda: app.root.ids.sm.get_screen("cast")       # noqa: E731
+    saver = Saver()
+
+    def touch():
+        t = FakeTouch(*cast().center)
+        return cast().on_touch_down(t)
+    return [
+        lambda: check(not lid([0.3] * 60), "klapka: ciemny pokój gasi ekran"),
+        lambda: check(not lid([30, 3, 3, 3, 3] + [0.5] * 60), "klapka: powolne ściemnianie gasi ekran"),
+        lambda: check(not lid([30] + [0.2] * 10), "klapka: gaśnie po 10 s"),
+        lambda: check(lid([30] + [0.2] * 30), "klapka: nagła ciemność nie gasi ekranu"),
+        lambda: [setattr(app, "screensaver", saver), app.nav("cast")],
+        None, None,
+        lambda: app.display._apply(20),
+        lambda: setattr(cast(), "receiving", True),
+        lambda: [app.display._apply(10), check(device.window_brightness() == 0.5 and saver.inhibit,
+                                               f"podgląd: jasność {device.window_brightness()}")],
+        touch,
+        lambda: check(app.root.ids.sm.current == "cast", "podgląd: dotyk zamknął obraz"),
+        lambda: setattr(cast(), "receiving", False),
+        lambda: check(device.window_brightness() == 0.1 and not saver.inhibit,
+                      f"podgląd: jasność po końcu {device.window_brightness()}"),
+        touch,
+        lambda: check(app.root.ids.sm.current == "cast", "podgląd: dotyk zaraz po końcu obrazu"),
+        lambda: setattr(cast(), "receiving", True),
+        lambda: Window.dispatch("on_key_down", screencast.KEY_BACK, 0, None, []),
+        None, None,
+        lambda: check(app.root.ids.sm.current == "start" and not cast().receiving,
+                      "podgląd: Wstecz nie wychodzi"),
+        lambda: app.nav("games"),
+        lambda: Window.dispatch("on_key_down", screencast.KEY_BACK, 0, None, []),
+        lambda: check(app.root.ids.sm.current == "games", "Wstecz działa poza podglądem"),
+        lambda: delattr(app, "screensaver"),
     ]
 
 

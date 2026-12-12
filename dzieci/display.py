@@ -9,8 +9,10 @@ działa dalej, dotyk budzi):
 - po IDLE_MINUTES minutach bez dotyku, gdy nie gra piosenka (odtwarzanie liczy się jak
   dotyk); bez budzenia ruchem - przednia kamera w pokoju dzieci zostaje wyłączona;
 - po zamknięciu klapki: magnes klapki nie jest dostępny dla aplikacji, więc klapkę
-  rozpoznaje zasłonięty czujnik światła - ciemność (do COVER_LUX lx) przez COVER_SECONDS s
-  bez dotyku; otwarcie klapki (od OPEN_LUX lx) budzi ekran.
+  rozpoznaje zasłonięty czujnik światła: nagłe przejście od światła (od OPEN_LUX lx) do
+  ciemności (do COVER_LUX lx) w najwyżej DROP_SECONDS s i ciemność bez dotyku przez
+  COVER_SECONDS s. Ciemny pokój to nie klapka - bez nagłego spadku ekran nie gaśnie.
+  Otwarcie klapki (od OPEN_LUX lx) budzi ekran.
 """
 import json
 import time
@@ -27,7 +29,8 @@ from kiosk import device
 IDLE_MINUTES = 10
 COVER_LUX = 1.0             # lx - zasłonięty czujnik (klapka)
 OPEN_LUX = 5.0              # lx - klapka otwarta
-COVER_SECONDS = 8           # s ciemności i bez dotyku = klapka zamknięta
+COVER_SECONDS = 20          # s ciemności i bez dotyku = klapka zamknięta
+DROP_SECONDS = 3            # s - tyle najwyżej trwa przejście od światła do ciemności
 AUTO_SECONDS = 2            # co ile sekund jasność automatyczna
 AUTO_STEP = 0.35            # wygładzanie zmian jasności automatycznej
 PREFS = "ekran.json"
@@ -41,6 +44,8 @@ class Display(EventDispatcher):
         super().__init__(**kwargs)
         self.saver = None
         self._dark_since = None
+        self._bright_at = float("-inf")     # kiedy ostatnio było jasno
+        self._sudden = False                # bieżąca ciemność zaczęła się nagle
         self._cover_blank = False
         self._auto_last = 0.0
         self._load()
@@ -121,13 +126,17 @@ class Display(EventDispatcher):
         if lux <= COVER_LUX:
             if self._dark_since is None:
                 self._dark_since = now
-            if (not saver.blanked and now - self._dark_since >= COVER_SECONDS
+                self._sudden = now - self._bright_at <= DROP_SECONDS
+            if (self._sudden and not saver.blanked and not saver.inhibit
+                    and now - self._dark_since >= COVER_SECONDS
                     and saver.idle_seconds() >= COVER_SECONDS):
                 Logger.info(f"Ekran: klapka zamknięta ({lux:.1f} lx) - wygaszanie")
                 saver.blank()
                 self._cover_blank = True
         else:
             self._dark_since = None
+            if lux >= OPEN_LUX:
+                self._bright_at = now
             if lux >= OPEN_LUX and self._cover_blank:
                 self._cover_blank = False
                 if saver.blanked:

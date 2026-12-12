@@ -209,6 +209,9 @@ class GamesHost:
 
     # --- wybór trybu (przyciski na belce gry) ---------------------------------------------------
     def activate_game_mode(self, board, players: int):
+        # przycisk z gry.kv daje WeakProxy planszy (id w kv), a zdarzenia z sieci porównują
+        # planszę operatorem "is" - potrzebny prawdziwy widżet
+        board = GAMES.get(board.GAME, board)
         if players == NETWORK:
             self.request_game(board)
         elif board.CHOICES:
@@ -219,6 +222,7 @@ class GamesHost:
 
     # --- zgłoszenie do gry przez sieć -------------------------------------------------------------
     def request_game(self, board):
+        board = GAMES.get(board.GAME, board)
         if self.net is None:
             InfoPopup("Gra przez sieć wymaga połączenia\nz Home Assistant").open()
             return
