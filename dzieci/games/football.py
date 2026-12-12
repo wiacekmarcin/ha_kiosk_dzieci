@@ -3,7 +3,8 @@ startuje na środku; gracze na zmianę przesuwają ją kreską do jednego z 8 s�
 (także po skosie). Po kresce nie wolno przejść drugi raz ani iść wzdłuż bandy. Gdy piłka
 trafi w punkt, przy którym jest już kreska albo banda, piłka się odbija - ten sam gracz
 rusza dalej. Gol w bramce przeciwnika wygrywa (samobój przegrywa), a gracz bez ruchu
-przegrywa. Czerwoni (Gracz 1) atakują górną bramkę, niebiescy dolną.
+przegrywa. Czerwoni atakują bramkę w wierszu -1, niebiescy w wierszu H + 1; boisko jest
+rysowane tak, że gracz tego tabletu zawsze atakuje górną bramkę.
 
 Tryby: z komputerem (łatwy), dwóch graczy, przez sieć. W sieci ruch to cała lista punktów
 od początku partii (odbicia dają kilka ruchów po sobie - zgubiony komunikat nadrabia
@@ -66,7 +67,9 @@ def point(i):
 class Football(BoardWidget):
     SIZE = W + 1
     GAME = "football"
-    SIDE_NAMES = ("czerwoni", "niebiescy")
+    MARKS = (("disc", COLORS[0]), ("disc", COLORS[1]))
+    CHOICES = ("Czerwoni", "Niebiescy")
+    FLIP = True
 
     def __init__(self, **kwargs):
         self._reset()
@@ -86,6 +89,7 @@ class Football(BoardWidget):
     # --- partia ---------------------------------------------------------------------
     def new_game(self, *_):
         self._reset()
+        self.player = self.starter
         self.refresh_status()
         self.redraw()
         self.schedule_ai()
@@ -169,7 +173,7 @@ class Football(BoardWidget):
         """Test: ruch do punktu (wiersz, kolumna), jeśli dozwolony."""
         self.play((row, col))
 
-    # --- komputer (łatwy): goni dolną bramkę, unika samobója -------------------------------
+    # --- komputer (łatwy): goni bramkę przeciwnika, unika samobója -------------------------------
     def ai_move(self):
         self._ai_event = None
         if self.finished or not self.computer_turn():
@@ -177,12 +181,13 @@ class Football(BoardWidget):
         moves = self.legal()
         if not moves:
             return
-        goals = [p for p in moves if p[0] == H + 1]
-        safe = [p for p in moves if p[0] != -1] or moves
+        goal, own = (-1, H + 1) if self.player == 0 else (H + 1, -1)
+        goals = [p for p in moves if p[0] == goal]
+        safe = [p for p in moves if p[0] != own] or moves
         if goals and random.random() < 0.85:
             p = goals[0]
         elif random.random() < 0.6:
-            p = min(safe, key=lambda q: (abs(q[0] - (H + 1)) + abs(q[1] - W / 2) * 0.5,
+            p = min(safe, key=lambda q: (abs(q[0] - goal) + abs(q[1] - W / 2) * 0.5,
                                          random.random()))
         else:
             p = random.choice(safe)
@@ -197,16 +202,18 @@ class Football(BoardWidget):
 
     def pos_of(self, p):
         k = self.step
+        r, c = (H - p[0], W - p[1]) if self.flipped else p
         x0 = self.center_x - W * k / 2
         y0 = self.center_y + H * k / 2
-        return x0 + p[1] * k, y0 - p[0] * k
+        return x0 + c * k, y0 - r * k
 
     # --- rysowanie -------------------------------------------------------------------
     def redraw(self):
         if not hasattr(self, "moves"):
             return
         k = self.step
-        (lx, ty), (rx, by) = self.pos_of((0, 0)), self.pos_of((H, W))
+        lx, rx = self.center_x - W * k / 2, self.center_x + W * k / 2
+        ty, by = self.center_y + H * k / 2, self.center_y - H * k / 2
         self.canvas.clear()
         with self.canvas:
             Color(*PAPER)
@@ -229,7 +236,7 @@ class Football(BoardWidget):
                 (x1, y1), (x2, y2) = self.pos_of((top, GOAL[0])), self.pos_of((0 if top < 0 else H,
                                                                                GOAL[-1]))
                 Color(*COLORS[side][:3], 0.15)
-                Rectangle(pos=(x1, min(y1, y2)), size=(x2 - x1, abs(y2 - y1)))
+                Rectangle(pos=(min(x1, x2), min(y1, y2)), size=(abs(x2 - x1), abs(y2 - y1)))
             for a, b, pl in self.moves:
                 Color(*COLORS[pl])
                 Line(points=[*self.pos_of(a), *self.pos_of(b)], width=max(k * 0.05, 1.5), cap="round")

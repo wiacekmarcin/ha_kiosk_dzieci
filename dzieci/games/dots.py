@@ -14,6 +14,7 @@ from kivy.clock import Clock
 from kivy.graphics import Color, Ellipse, Line, Rectangle, RoundedRectangle
 
 from dzieci.games.board import NETWORK, BoardWidget
+from dzieci.games.status import SIGN
 
 BOXES = 5
 DOTS = BOXES + 1
@@ -54,7 +55,8 @@ def line_boxes(i):
 class Dots(BoardWidget):
     SIZE = DOTS
     GAME = "dots"
-    SIDE_NAMES = ("czerwony", "niebieski")
+    MARKS = (("line", COLORS[0]), ("line", COLORS[1]))
+    CHOICES = ("Czerwone", "Niebieskie")
 
     def __init__(self, **kwargs):
         self.lines = {}                 # kreska -> gracz
@@ -74,7 +76,7 @@ class Dots(BoardWidget):
             self._restart.cancel()
             self._restart = None
         self.lines, self.history, self.boxes = {}, [], {}
-        self.player, self.finished, self.last = 0, False, None
+        self.player, self.finished, self.last = self.starter, False, None
         self.refresh_status()
         self.redraw()
         self.schedule_ai()
@@ -87,7 +89,10 @@ class Dots(BoardWidget):
 
     def refresh_status(self):
         if not self.finished:
-            self.status = f"{self.turn_text(self.player)}   {self.score(0)} : {self.score(1)}"
+            self.status = f"{self.turn_text(self.player)}            {self.score_text()}"
+
+    def score_text(self):
+        return f"{SIGN[0]} {self.score(0)} : {self.score(1)} {SIGN[1]}"
 
     def _draw_line(self, i) -> bool:
         """Kreska dla bieżącego gracza; True, gdy zamknęła kwadrat (gracz rusza się dalej)."""
@@ -110,7 +115,7 @@ class Dots(BoardWidget):
     def _finish(self):
         self.finished = True
         a, b = self.score(0), self.score(1)
-        self.status = f"{self.winner_text(0 if a > b else 1)}   {a} : {b}"
+        self.status = f"{self.winner_text(0 if a > b else 1)}     {self.score_text()}"
         self.game_over(0 if a > b else 1)
         if self.players != NETWORK:
             self._restart = Clock.schedule_once(self.new_game, RESTART_SECONDS)

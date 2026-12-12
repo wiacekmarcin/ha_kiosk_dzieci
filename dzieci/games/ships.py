@@ -1,5 +1,4 @@
-"""Statki: z komputerem albo przez sieć z drugim tabletem (przez Home Assistant albo
-bezpośrednio, bez HA). Po lewej moja flota, po prawej morze przeciwnika, w które się
+"""Statki: z komputerem albo przez sieć z drugim tabletem. Po lewej moja flota, po prawej morze przeciwnika, w które się
 strzela. Flota jak w klasycznych statkach: jeden czteromasztowiec, dwa trójmasztowce, trzy
 dwumasztowce i cztery jednomasztowce, statki nie stykają się nawet rogami. Ustawienie jest
 losowe; przycisk "Losuj flotę" zmienia je do pierwszego strzału. Trafienie - strzelasz dalej,
@@ -8,7 +7,10 @@ pudło - kolej przeciwnika. Wygrywa ten, kto pierwszy zatopi całą flotę.
 Z komputerem: komputer ma własną losową flotę; strzela losowo, a po trafieniu (poziom łatwy)
 zwykle szuka dalej wokół trafionego pola.
 
-Przez sieć zaczyna tablet, który zaprosił. Komunikaty (ruch w sieci):
+Pod planszą tego, kto teraz strzela, miga kropka. Po zatopieniu statku puste pola wokół
+niego dostają czerwone kropki (nic tam nie może stać) i nie da się już w nie strzelić.
+
+Przez sieć zaczyna tablet, który zgłosił się pierwszy. Komunikaty (ruch w sieci):
     [0, r, c]                 - strzał w pole (r, c)
     [1, r, c, wynik, *pola]   - odpowiedź: 0 pudło, 1 trafiony, 2 zatopiony, 3 zatopiona
                                 cała flota; przy zatopieniu pola statku (r1, c1, r2, c2...)
@@ -34,6 +36,9 @@ SHIP = (0.38, 0.42, 0.50, 1)
 HIT_COLOR = (0.88, 0.25, 0.20, 1)
 SUNK_COLOR = (0.45, 0.10, 0.10, 1)
 MISS_COLOR = (0.20, 0.30, 0.50, 1)
+EMPTY_COLOR = (0.90, 0.15, 0.12, 1)     # puste pole przy zatopionym statku
+TURN_COLOR = (0.35, 0.95, 0.40)
+BLINK_SECONDS = 0.5
 LABEL = (0.95, 0.95, 0.98, 1)
 
 
@@ -58,6 +63,13 @@ def random_fleet():
             return ships
 
 
+def ring(cells):
+    """Pola planszy stykające się z podanymi polami (także rogami), bez nich samych."""
+    cells = set(cells)
+    return {(a + dr, b + dc) for a, b in cells for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+            if 0 <= a + dr < N and 0 <= b + dc < N} - cells
+
+
 def judge(ships, hits, r, c):
     """Strzał w flotę ships (hits - ostrzelane pola): (wynik, pola zatopionego statku)."""
     ship = next((s for s in ships if (r, c) in s), None)
@@ -74,7 +86,6 @@ def judge(ships, hits, r, c):
 class Battleship(BoardWidget):
     SIZE = N
     GAME = "ships"
-    SIDE_NAMES = ("", "")
     started = BooleanProperty(False)    # padł pierwszy strzał - flota ustalona
 
     def __init__(self, **kwargs):
@@ -85,18 +96,18 @@ class Battleship(BoardWidget):
         self.turn = 0
         self.waiting = False            # czekam na odpowiedź na swój strzał
         self.finished = False
+        self._dot = None                # migająca kropka (kolor na płótnie)
         super().__init__(**kwargs)
-        self._joining = True
         self.players = 1                # domyślnie z komputerem
-        self._joining = False
         self.new_game()
+        Clock.schedule_interval(self._blink, BLINK_SECONDS)
 
     # --- partia ---------------------------------------------------------------------
     def new_game(self, *_):
         self.ships = random_fleet()
         self.enemy_ships, self.enemy_hits = random_fleet(), {}
         self.incoming, self.outgoing = {}, {}
-        self.turn, self.waiting, self.finished, self.started = 0, False, False, False
+        self.turn, self.waiting, self.finished, self.started = self.starter, False, False, False
         self.refresh_status()
         self.redraw()
 
@@ -106,19 +117,6 @@ class Battleship(BoardWidget):
             self.ships = random_fleet()
             self.redraw()
 
-    def enter_later(self):
-        """Wejście na ekran (on_enter): sprawdzenie po chwili - po przyjęciu zaproszenia
-        z innego tabletu join() przychodzi zaraz po przejściu na ekran."""
-        Clock.schedule_once(lambda _dt: self.enter(), 0.3)
-
-    def enter(self):
-        """Gra sieciowa: nowe zaproszenie, chyba że partia już trwa albo czeka."""
-        if self.players != NETWORK:
-            return
-        net = self.net()
-        if not self.net_ready and not (net is not None and net.session):
-            self.restart()
-
     def current_side(self):
         return self.turn
 
@@ -126,26 +124,26 @@ class Battleship(BoardWidget):
         return super().human_turn() and not self.waiting and not self.finished
 
     def computer_turn(self):
-        return self.players == 1 and self.turn == 1 and not self.finished
+        return super().computer_turn() and not self.finished
 
     def refresh_status(self):
         if self.finished:
             return
-        if self.players == 1:
-            self.status = "Twój strzał - stuknij w pole po prawej" if self.turn == 0 \
-                else "Strzela komputer…"
-        elif self.players == NETWORK and self.net_ready:
-            if self.turn == self.my_side:
-                self.status = "Czekam na ruch przeciwnika" if self.waiting else \
-                    "Czekam na Twój ruch"
-            else:
-                self.status = "Czekam na ruch przeciwnika"
+        if self.turn != self.my_side:
+            self.status = f"Strzela {self.side_name(self.turn)}"
+        elif self.waiting:
+            self.status = "Czekam na wynik strzału"
         else:
-            self.status = self.turn_text(self.turn)
+            self.status = f"Strzela {self.user_name()} - stuknij w pole po prawej"
+
+    def known_empty(self):
+        """Pola przy zatopionych statkach przeciwnika."""
+        return ring(p for p, result in self.outgoing.items() if result == SUNK)
 
     # --- strzał tego tabletu ----------------------------------------------------------
     def tap(self, row, col):
-        if (row, col) in self.outgoing or self.finished or self.waiting:
+        if (row, col) in self.outgoing or self.finished or self.waiting \
+                or (row, col) in self.known_empty():
             return
         self.started = True
         if self.players == 1:           # z komputerem - wynik od razu
@@ -178,8 +176,8 @@ class Battleship(BoardWidget):
                     self.outgoing[(cells[k], cells[k + 1])] = SUNK
         if result == ALL_SUNK:
             self.finished = True
-            self.status = "Wygrywasz! Cała flota zatopiona. Brawo!"
-            self.game_over(self.my_side if self.players == NETWORK else 0)
+            self.status = f"{self.winner_text(self.my_side)} - cała flota zatopiona"
+            self.game_over(self.my_side)
         self.refresh_status()
         self.redraw()
 
@@ -191,9 +189,8 @@ class Battleship(BoardWidget):
             self.turn = 1 - self.turn
         elif result == ALL_SUNK:
             self.finished = True
-            self.status = "Wygrywa komputer - zatopił całą flotę" if self.players == 1 \
-                else f"Wygrywa {self.peer} - zatopił całą flotę"
-            self.game_over(1 - self.my_side if self.players == NETWORK else 1)
+            self.status = f"{self.winner_text(1 - self.my_side)} - zatopił całą flotę"
+            self.game_over(1 - self.my_side)
         self.send([REPLY, r, c, result] + [v for p in ship for v in p])
         self.refresh_status()
         self.redraw()
@@ -216,14 +213,15 @@ class Battleship(BoardWidget):
             shot = random.choice([p for p in free if p not in near_sunk] or free)
         self._shot_received(*shot)
         self.schedule_ai()              # trafienie - komputer strzela dalej
+
     # --- geometria: dwie plansze obok siebie ---------------------------------------------
     @property
     def side(self):
-        return min(self.width * (1 - GAP) / 2, self.height - 40) * 0.98
+        return min(self.width * (1 - GAP) / 2, self.height - 80) * 0.98
 
     def board_origin(self, enemy: bool):
         gap = self.width * GAP / 2
-        y = self.center_y - self.side / 2 - 18
+        y = self.center_y - self.side / 2       # nad planszą podpis, pod nią kropka
         return (self.center_x + gap, y) if enemy else (self.center_x - gap - self.side, y)
 
     @property
@@ -236,6 +234,10 @@ class Battleship(BoardWidget):
         return x0 + c * k, y0 + (N - 1 - r) * k, k
 
     # --- rysowanie -------------------------------------------------------------------
+    def _blink(self, _dt):
+        if self._dot is not None:
+            self._dot.a = 0.0 if self._dot.a else 1.0
+
     def redraw(self):
         if not hasattr(self, "outgoing"):
             return
@@ -251,8 +253,7 @@ class Battleship(BoardWidget):
                 for i in range(1, N):
                     Line(points=[x0 + i * k, y0, x0 + i * k, y0 + self.side], width=1)
                     Line(points=[x0, y0 + i * k, x0 + self.side, y0 + i * k], width=1)
-                rival = "komputer" if self.players == 1 else (self.peer or "przeciwnik")
-                title = f"Morze: {rival}" if enemy else "Moja flota"
+                title = f"Morze: {self.side_name(1 - self.my_side)}" if enemy else "Moja flota"
                 tex = CoreLabel(text=title, font_size=26, bold=True)
                 tex.refresh()
                 Color(*LABEL)
@@ -276,6 +277,20 @@ class Battleship(BoardWidget):
                     RoundedRectangle(pos=(x + k * 0.08, y + k * 0.08), size=(k * 0.84, k * 0.84),
                                      radius=[k * 0.2])
                 self._mark(r, c, True, result)
+            # puste pola wokół zatopionych statków (na obu planszach)
+            sunk = [p for s in self.ships if all(self.incoming.get(q) for q in s) for p in s]
+            Color(*EMPTY_COLOR)
+            d = k * 0.26
+            for enemy, cells in ((False, ring(sunk)), (True, self.known_empty())):
+                for r, c in cells:
+                    x, y, _ = self.cell_rect(r, c, enemy)
+                    Ellipse(pos=(x + (k - d) / 2, y + (k - d) / 2), size=(d, d))
+            # migająca kropka pod planszą strzelającego (moja flota po lewej)
+            self._dot = None
+            if not self.finished:
+                x0, y0 = self.board_origin(self.turn != self.my_side)
+                self._dot = Color(*TURN_COLOR, 1)
+                Ellipse(pos=(x0 + self.side / 2 - 13, y0 - 34), size=(26, 26))
 
     def _mark(self, r, c, enemy, result):
         x, y, k = self.cell_rect(r, c, enemy)

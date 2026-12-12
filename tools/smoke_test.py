@@ -24,7 +24,7 @@ from kivy.clock import Clock  # noqa: E402
 
 from dzieci.games.board import GAMES, NETWORK  # noqa: E402
 from dzieci.games.net import GameNet  # noqa: E402
-from dzieci.games.direct import DirectNet  # noqa: E402
+from dzieci.games.status import SIGN  # noqa: E402
 from dzieci.games.ships import N as N_SHIPS  # noqa: E402
 from dzieci import camera as camera_mod  # noqa: E402
 
@@ -47,75 +47,139 @@ class Fail(ExceptionHandler):
 ExceptionManager.add_handler(Fail())
 
 
-class FakeNet(GameNet):
-    """GameNet bez HA: komunikaty trafiają do listy sent."""
-    def __init__(self, name):                   # noqa: D107 - bez wątku i bez HA
-        self.name, self.session, self.peer, self.seq, self.sent = name, None, None, 0, []
-        self.center, self._session_via = None, None
+class FakeCenter:
+    """Połączenie z serwerem gier bez sieci: wysłane ramki w sent, deliver - ramka z serwera."""
+    def __init__(self):
+        self.online, self.sent, self.handlers, self.woken = True, [], {}, 0
 
-    def _post(self, payload, via=None):
-        self.sent.append(payload)
+    def on(self, kind, fn):
+        self.handlers.setdefault(kind, []).append(fn)
+
+    def send_game(self, frame):
+        if self.online:
+            self.sent.append(frame)
+        return self.online
+
+    def wake(self):
+        self.woken += 1
+
+    def deliver(self, kind, **frame):
+        for fn in self.handlers.get(kind, []):
+            fn({"type": kind, **frame}, None)
 
 
-class FakeDirect(FakeNet):
-    def accept(self, invite):
-        self.session, self.peer, self.game = invite["session"], invite["from"], invite["game"]
-        self.sent.append({"type": "accept", "session": self.session})
-        return True
+def go_network(app, game, side=0, first=True):
+    """Zgłoszenie do gry, wybór strony (pierwszy gracz) i start partii s1 z drugim tabletem."""
+    board, center = GAMES[game], app.net.center
+    app.activate_game_mode(board, NETWORK)
+    center.deliver("game_wait", game=game, first=first)
+    if first and board.CHOICES:
+        app._popup.select(side)
+    center.deliver("game_start", game=game, session="s1", side=side, first=first, peer=PEER,
+                   peer_nick="Antek")
+    check(board.players == NETWORK and board.net_ready and app._popup is None,
+          f"{game}: partia sieciowa się nie zaczęła")
 
 
-def msg(**kw):
-    return {"from": PEER, "time": datetime.now(timezone.utc).isoformat(), **kw}
+def peer(app, *move):
+    app.net.center.deliver("game", msg={"type": "move", "session": "s1", "move": list(move)})
 
 
-def test_game_net_pinned_channel():
-    from threading import Event, Lock
-    from unittest.mock import patch
+def sent(app):
+    return app.net.center.sent[-1].get("msg", {}).get("move")
 
-    class Center:
-        connected = True
 
-        def __init__(self):
-            self.sent = []
-
-        def send(self, payload):
-            self.sent.append(payload)
-            return True
-
-    class Response:
-        @staticmethod
-        def raise_for_status():
-            pass
-
-    center = Center()
-    net = GameNet.__new__(GameNet)
-    net.center, net.name, net.base, net.headers = center, "Tablet 2", "http://ha", {}
-    net.on_event = lambda _msg: None
-    net.session = net.peer = net.game = net._session_via = None
-    net.seq, net._seen, net._lock = 0, None, Lock()
-    sent = []
-    complete = Event()
-
-    def post(_url, **kwargs):
-        sent.append(kwargs["json"]["attributes"]["type"])
-        if len(sent) == 2:
-            complete.set()
-        return Response()
-
-    with patch("dzieci.games.net.requests.post", side_effect=post):
-        net.accept({"session": "s1", "from": "Tablet 1", "game": "chess", "_via": "ha"})
-        net.ready_ack("chess")
-        complete.wait(2)
-
-    check(complete.is_set() and sent == ["accept", "ready_ack"] and not center.sent,
-          "odpowiedź na zaproszenie HA została wysłana innym kanałem")
-
-    incoming = []
-    net.on_event = incoming.append
-    net._center_event({"from": "Tablet 1", "msg": {"type": "invite", "game": "chess",
-                                                    "session": "s2"}}, None)
-    check(incoming and incoming[0].get("_via") == "center",
-          "zaproszenie centrum nie oznaczyło kanału odpowiedzi")
+def network_steps(app):
+    """Zgłoszenie, wybór koloru, Anuluj, imiona, ruchy, wyjście, zerwane połączenie."""
+    chess, center = GAMES["chess"], app.net.center
+    popup = lambda: type(app._popup).__name__       # noqa: E731
+    kind = lambda: center.sent[-1]["type"]          # noqa: E731
+    return [
+        # tryb lokalny: wybór koloru, figury gracza na dole, czarne - zaczyna komputer
+        lambda: app.nav("chess"),
+        lambda: app.activate_game_mode(chess, 1),
+        lambda: check(popup() == "SidePopup", "szachy: brak wyboru koloru w grze z komputerem"),
+        lambda: app._popup.select(1),
+        lambda: check(chess.players == 1 and chess.my_side == 1 and not chess.human_turn()
+                      and chess.cell_pos(0, 0)[1] < chess.cell_pos(7, 0)[1]
+                      and chess.cell_at(*chess.cell_center(1, 3)) == (1, 3)
+                      and chess.status == f"Ruch: Komputer ({SIGN[0]})",
+                      f"szachy: czarne nie są na dole ({chess.status!r})"),
+        *[None] * 25,
+        lambda: check(chess.human_turn() and chess.status == f"Ruch: Mateusz ({SIGN[1]})",
+                      f"szachy: komputer nie zaczął białymi ({chess.status!r})"),
+        lambda: chess.set_mode(2, 0),
+        lambda: check(chess.status == f"Ruch: {SIGN[0]}", f"szachy we dwóch: {chess.status!r}"),
+        # zgłoszenie i Anuluj
+        lambda: app.activate_game_mode(chess, NETWORK),
+        lambda: check(popup() == "NetworkWaitPopup" and center.sent[-1] == {
+            "type": "game_request", "game": "chess", "nick": "Mateusz"}, f"zgłoszenie: {center.sent[-1:]}"),
+        lambda: app._popup.cancel(),
+        lambda: check(kind() == "game_cancel" and app._popup is None and app._request is None
+                      and chess.players == 2, "Anuluj nie wycofało zgłoszenia"),
+        lambda: center.deliver("game_start", game="chess", session="x", side=0, first=True, peer=PEER),
+        lambda: check(chess.players == 2 and app.net.session is None, "start po wycofaniu zgłoszenia"),
+        # pierwszy gracz wybiera czarne i czeka
+        lambda: app.activate_game_mode(chess, NETWORK),
+        lambda: center.deliver("game_wait", game="chess", first=True),
+        lambda: check(popup() == "SidePopup", "pierwszy gracz nie wybiera koloru"),
+        lambda: app._popup.select(1),
+        lambda: check(popup() == "NetworkWaitPopup" and "oczekiwanie" in app._popup.info.text
+                      and center.sent[-1] == {"type": "game_side", "game": "chess", "side": 1},
+                      f"po wyborze koloru: {popup()} {center.sent[-1]}"),
+        # zerwane połączenie w czasie oczekiwania: zgłoszenie wraca samo razem z kolorem
+        lambda: [setattr(center, "online", False), center.deliver("disconnected")],
+        lambda: check("Łączę" in app._popup.info.text and center.woken == 1, "brak napisu o łączeniu"),
+        lambda: [setattr(center, "online", True), app._send_request()],
+        lambda: check(kind() == "game_request", "zgłoszenie nie wróciło po połączeniu"),
+        lambda: center.deliver("game_wait", game="chess", first=True),
+        lambda: check(center.sent[-1] == {"type": "game_side", "game": "chess", "side": 1}
+                      and popup() == "NetworkWaitPopup", "wybrany kolor nie został powtórzony"),
+        lambda: center.deliver("game_start", game="chess", session="s1", side=1, first=True, peer=PEER,
+                               peer_nick="Antek"),
+        lambda: check(app._popup is None and chess.my_side == 1 and not chess.human_turn()
+                      and chess.status == f"Ruch: Antek ({SIGN[0]})", f"start: {chess.status!r}"),
+        lambda: peer(app, 6, 4, 4, 4),
+        lambda: check(chess.human_turn(), "ruch białych z sieci nie został wykonany"),
+        lambda: [chess.tap(1, 4), chess.tap(3, 4)],
+        lambda: check(sent(app) == [1, 4, 3, 4], f"ruch nie poszedł do sieci: {center.sent[-1]}"),
+        lambda: center.deliver("game", msg={"type": "leave", "session": "s1"}),
+        lambda: check(chess.status == "Antek zakończył grę" and chess.players == 1
+                      and app.net.session is None, f"wyjście drugiego gracza: {chess.status!r}"),
+        # drugi gracz: bez wyboru koloru; wyjście z ekranu kończy partię
+        lambda: app.activate_game_mode(chess, NETWORK),
+        lambda: center.deliver("game_wait", game="chess", first=False),
+        lambda: check(popup() == "NetworkWaitPopup" and "wybiera kolor" in app._popup.info.text,
+                      "drugi gracz nie widzi, że pierwszy wybiera"),
+        lambda: app.nav("checkers"),
+        lambda: check(kind() == "game_cancel" and app._popup is None, "wyjście nie wycofało zgłoszenia"),
+        lambda: go_network(app, "checkers", side=1, first=False),
+        lambda: peer(app, 5, 0, 4, 1),
+        lambda: [GAMES["checkers"].tap(2, 1), GAMES["checkers"].tap(3, 0)],
+        lambda: check(sent(app) == [2, 1, 3, 0], f"warcaby: ruch nie poszedł {center.sent[-1]}"),
+        lambda: app.nav("tictactoe"),
+        lambda: check(center.sent[-1].get("msg", {}).get("type") == "leave"
+                      and GAMES["checkers"].players == 1, "wyjście z warcabów bez leave"),
+        # kółko i krzyżyk: zaczyna wybierający, tu kółkiem; wynik zostaje po wyjściu rywala
+        lambda: go_network(app, "tictactoe", side=1),
+        lambda: GAMES["tictactoe"].tap(1, 1),
+        lambda: check(sent(app) == [4] and GAMES["tictactoe"].cells[4] == 1, "ruch kółka nie poszedł"),
+        lambda: [peer(app, 0), GAMES["tictactoe"].tap(0, 1), peer(app, 2), GAMES["tictactoe"].tap(2, 1)],
+        lambda: check(GAMES["tictactoe"].finished and GAMES["tictactoe"].status
+                      == f"Brawo! Wygrywa Mateusz ({SIGN[1]})", f"wynik: {GAMES['tictactoe'].status!r}"),
+        lambda: center.deliver("game", msg={"type": "leave", "session": "s1"}),
+        lambda: check(GAMES["tictactoe"].players == NETWORK and "Brawo" in GAMES["tictactoe"].status,
+                      "wyjście rywala po końcu skasowało wynik"),
+        lambda: GAMES["tictactoe"].restart(),
+        lambda: check(kind() == "game_request", "Nowa gra w sieci bez nowego zgłoszenia"),
+        lambda: app._popup.cancel(),
+        lambda: check(GAMES["tictactoe"].players == 1, "Anuluj nie wróciło do gry lokalnej"),
+        # zerwane połączenie w trakcie partii
+        lambda: go_network(app, "tictactoe"),
+        lambda: center.deliver("disconnected"),
+        lambda: check("Zerwane" in GAMES["tictactoe"].status and GAMES["tictactoe"].players == 1,
+                      f"zerwane połączenie: {GAMES['tictactoe'].status!r}"),
+    ]
 
 
 def dots(canvas):
@@ -362,20 +426,15 @@ def logic_game_steps(app, sm):
         lambda: setattr(c4(), "players", 2),
         *[lambda col=col: c4().tap(3, col) for col in (0, 1, 0, 1, 0, 1, 0)],
         lambda: check(c4().finished and len(c4().win_line) == 4
-                      and "Gracz 1" in c4().status, f"czwórki: brak wygranej ({c4().status})"),
+                      and SIGN[0] in c4().status, f"czwórki: brak wygranej ({c4().status})"),
         lambda: check(connect4.choose_column(blocked, 1) == 3, "czwórki: komputer nie blokuje"),
         lambda: setattr(c4(), "players", 1),
         *[lambda: c4().tap(3, random.randrange(7)) for _ in range(12)],
         None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        lambda: setattr(c4(), "players", NETWORK),
-        lambda: app.on_game_event(msg(type="accept", game="connect4", to=app.tablet_name,
-                                      session=app.net.session)),
-        lambda: app.on_game_event(msg(type="ready_ack", game="connect4", to=app.tablet_name,
-                                      session=app.net.session)),
+        lambda: go_network(app, "connect4"),
         lambda: c4().tap(2, 3),
-        lambda: check(app.net.sent[-1].get("move") == [3], f"czwórki: {app.net.sent[-1]}"),
-        lambda: app.on_game_event(msg(type="move", game="connect4", session=app.net.session,
-                                      to=app.tablet_name, move=[4])),
+        lambda: check(sent(app) == [3], f"czwórki: {sent(app)}"),
+        lambda: peer(app, 4),
         lambda: check(c4().grid[5][4] == 1 and c4().current_side() == 0,
                       "czwórki: ruch z sieci"),
         lambda: c4().set_mode(2),
@@ -408,9 +467,9 @@ def logic_game_steps(app, sm):
         lambda: setattr(mm(), "players", 1),
         lambda: [mm().pick(v) for v in [5, 4, 3, 2] if v not in mm().secret[:0]],
         lambda: mm().back(),
-        lambda: check(mm().current == [5, 4, 3], "mastermind: Cofnij"),
-        lambda: [mm().current.clear(), [mm().pick(v) for v in mm().secret], mm().submit()],
-        lambda: check(mm().finished and "Wygrywasz" in mm().status,
+        lambda: check(mm().current == [5, 4, 3, None], "mastermind: Cofnij"),
+        lambda: [setattr(mm(), "current", [None] * 4), [mm().pick(v) for v in mm().secret], mm().submit()],
+        lambda: check(mm().finished and "Brawo" in mm().status,
                       f"mastermind: odgadnięcie ({mm().status})"),
         lambda: setattr(mm(), "players", 2),
         lambda: check(mm().phase == "set" and mm().secret is None, "mastermind 2: faza kodu"),
@@ -420,19 +479,20 @@ def logic_game_steps(app, sm):
         *[lambda: [[mm().pick(v) for v in (5, 4, 1, 0)], mm().submit()] for _ in range(10)],
         lambda: check(mm().finished and "Gracz 1" in mm().status,
                       f"mastermind 2: 10 prób ({mm().status})"),
-        lambda: setattr(mm(), "players", NETWORK),
-        lambda: app.on_game_event(msg(type="accept", game="mastermind", to=app.tablet_name,
-                                      session=app.net.session)),
-        lambda: app.on_game_event(msg(type="ready_ack", game="mastermind", to=app.tablet_name,
-                                      session=app.net.session)),
+        lambda: go_network(app, "mastermind"),
         lambda: [[mm().pick(v) for v in (2, 3, 4, 5)], mm().submit()],
-        lambda: check(app.net.sent[-1].get("move") == [0, 2, 3, 4, 5],
-                      f"mastermind: kod do sieci {app.net.sent[-1]}"),
-        lambda: app.on_game_event(msg(type="move", game="mastermind", session=app.net.session,
-                                      to=app.tablet_name, move=[1, 2, 3, 4, 5])),
-        lambda: check(mm().finished and mm().guesses[-1][1] == 4,
-                      "mastermind: próba z sieci"),
+        lambda: check(sent(app) == [0, 2, 3, 4, 5], f"mastermind: kod do sieci {sent(app)}"),
+        lambda: peer(app, 1, 2, 3, 4, 5),
         lambda: mm().set_mode(1),
+        # tryb łatwy: odgadnięte kolory same w następnym rzędzie
+        lambda: [setattr(mm(), "easy", True), setattr(mm(), "secret", [0, 1, 2, 3]),
+                 [mm().pick(v) for v in (0, 4, 2, 5)], mm().submit()],
+        lambda: check(mm().current == [0, None, 2, None], f"mastermind łatwy: {mm().current}"),
+        lambda: [mm().pick(1), mm().back(), mm().back()],
+        lambda: check(mm().current == [0, None, 2, None], f"mastermind łatwy, Cofnij: {mm().current}"),
+        lambda: [mm().pick(1), mm().pick(3), mm().submit()],
+        lambda: check(mm().finished and "Brawo" in mm().status, "mastermind łatwy: koniec"),
+        lambda: [setattr(mm(), "easy", False), mm().new_game()],
         # Labirynt
         lambda: app.nav("maze"),
         maze_ok,
@@ -444,17 +504,54 @@ def logic_game_steps(app, sm):
         lambda: check("com.agateau.tinywheels.android"
                       in __import__("dzieci.kiosklock", fromlist=["EXTERNAL_APPS"]).EXTERNAL_APPS,
                       "wyścigi: gra spoza listy kiosku"),
+        # przycisk domu: krótko - ekran startowy, przytrzymanie 10 s - okno wyjścia
+        *hold_home_steps(app),
+    ]
+
+
+def hold_home_steps(app):
+    import time as _time
+    from kivy.core.window import Window
+    from dzieci import kiosklock
+
+    def button():
+        return next(w for w in app.root.walk() if isinstance(w, kiosklock.HoldHomeButton))
+
+    def hold(seconds):
+        b = button()
+        b.on_press()
+        b._started = _time.monotonic() - seconds
+        b._tick(0)
+
+    def popups():
+        return [w for w in Window.children if isinstance(w, kiosklock.ExitPopup)]
+
+    return [
+        lambda: app.nav("games"),
+        lambda: [button().on_press(), button().on_release()],
+        lambda: check(app.root.ids.sm.current == "start", "dom: krótkie dotknięcie"),
+        lambda: hold(1),
+        lambda: check(button().progress == 0 and not popups(), "dom: pierścień przed 2 s"),
+        lambda: hold(5),
+        lambda: check(0.4 < button().progress < 0.6, f"dom: pierścień {button().progress}"),
+        lambda: button().on_release(),
+        lambda: check(button().progress == 0 and not popups(), "dom: puszczenie przed 10 s"),
+        lambda: hold(10.5),
+        None, None,
+        lambda: check(len(popups()) == 1 and button().progress == 0, "dom: 10 s - okno wyjścia"),
+        lambda: [button().on_release(), [p.dismiss() for p in popups()]],
+        lambda: check(not any(type(w).__name__ == "RailButton" and getattr(w, "target", "") == "exit"
+                              for w in app.root.walk()), "dom: stary przycisk wyjścia"),
     ]
 
 
 class Smoke(main.DzieciApp):
     def on_start(self):
         sm = self.root.ids.sm
-        self.net = FakeNet(self.tablet_name)
-        self.peer, self.peer_events = None, []      # drugi tablet w grze bezpośredniej
+        self.player_name = "Mateusz"
+        self.net = GameNet(FakeCenter(), "Mateusz", self.on_game_event)
         self.original_battery = main.device.battery
         steps = [
-            test_game_net_pinned_channel,
             lambda: setattr(main.device, "battery", lambda: {"level": 74}),
             lambda: self._update_battery(0),
             lambda: check(self.battery_text == "74%", "poziom baterii nie został pokazany"),
@@ -507,7 +604,7 @@ class Smoke(main.DzieciApp):
         ]
         for game in ("tictactoe", "checkers", "chess"):
             steps.append(lambda g=game: self.nav(g))
-            for players in ((2,) if game == "tictactoe" else (2, 1)):
+            for players in (2, 1):
                 steps.append(lambda g=game, p=players: setattr(GAMES[g], "players", p))
                 for _ in range(40):           # losowe stuknięcia, w tym w piony i pola z kropkami
                     steps.append(lambda g=game: GAMES[g].tap(random.randrange(GAMES[g].SIZE),
@@ -520,8 +617,7 @@ class Smoke(main.DzieciApp):
             lambda: [GAMES["chess"].new_game(), GAMES["chess"].tap(6, 4)],
             lambda: check(dots(GAMES["chess"].canvas.after) == 2,
                           f"szachy: podpowiedzi dla jednego gracza {dots(GAMES['chess'].canvas.after)}"),
-            lambda: GAMES["chess"].set_mode(NETWORK, "ha"),
-            lambda: setattr(GAMES["chess"], "net_ready", True),
+            lambda: go_network(self, "chess"),
             lambda: [GAMES["chess"].new_game(), GAMES["chess"].tap(6, 4)],
             lambda: check(dots(GAMES["chess"].canvas.after) == 2,
                           "szachy nie pokazują podpowiedzi w Twojej turze sieciowej"),
@@ -543,8 +639,7 @@ class Smoke(main.DzieciApp):
             lambda: [GAMES["checkers"].new_game(), GAMES["checkers"].tap(5, 0)],
             lambda: check(dots(GAMES["checkers"].canvas) >= 1,
                           "warcaby: brak podpowiedzi dla jednego gracza"),
-            lambda: GAMES["checkers"].set_mode(NETWORK, "ha"),
-            lambda: setattr(GAMES["checkers"], "net_ready", True),
+            lambda: go_network(self, "checkers"),
             lambda: [GAMES["checkers"].new_game(), GAMES["checkers"].tap(5, 0)],
             lambda: check(dots(GAMES["checkers"].canvas) >= 1,
                           "warcaby nie pokazują podpowiedzi w Twojej turze sieciowej"),
@@ -561,121 +656,7 @@ class Smoke(main.DzieciApp):
                           and dots(GAMES["checkers"].canvas) >= 1,
                           "warcaby: brak podpowiedzi w trybie dwóch graczy"),
             lambda: GAMES["checkers"].set_mode(1),
-            # wybór strony w szachach poprzedza wysłanie zaproszenia i oczekiwanie
-            lambda: self.nav("chess"),
-            lambda: self.activate_game_mode(GAMES["chess"], NETWORK, "ha", True),
-            lambda: check(self._side_popup is not None and self._waiting_popup is None
-                          and self.net.session is None,
-                          "szachy rozpoczęły oczekiwanie przed wyborem strony"),
-            lambda: self._side_popup.select(1),
-            None,
-            lambda: check(self._waiting_popup is not None
-                          and self.net.sent[-1].get("side") == 1
-                          and GAMES["chess"].network_color_text == "Kolor Twoich pionków: czarne"
-                          and any(getattr(w.ids.get("side"), "text", "") == "Kolor Twoich pionków: czarne"
-                                  for w in sm.get_screen("chess").walk() if hasattr(w, "board")),
-                          "wybór czarnych nie pokazał koloru na ekranie"),
-            # inicjator może przerwać oczekiwanie i wrócić do trybu lokalnego
-            lambda: self._waiting_popup.cancel(),
-            lambda: check(GAMES["chess"].players == 1 and self.net.session is None,
-                          "Przerwij nie wróciło do gry lokalnej"),
-            # sieć: drugi tablet wybiera czarne w szachach, ten tablet gra białymi
-            lambda: self.on_game_event(msg(type="invite", game="chess", session="s1", side=1)),
-            lambda: check(self._invite is not None, "brak okna zaproszenia"),
-            lambda: self._invite.answer(True),
-            lambda: check(sm.current == "chess" and GAMES["chess"].players == 1
-                          and self._join_pending is not None,
-                          "przyjęcie nie rozpoczęło sprawdzania połączenia"),
-            lambda: check(self.net.sent[-1]["type"] == "accept", "brak odpowiedzi accept"),
-            lambda: self._join_timed_out(0, self._join_pending),
-            lambda: check(GAMES["chess"].players == 1 and self.net.session is None
-                          and "Gra lokalna" in GAMES["chess"].status,
-                          "brak połączenia nie wrócił do trybu lokalnego"),
-            lambda: self.on_game_event(msg(type="invite", game="chess", session="s2", side=1)),
-            lambda: self._invite.answer(True),
-            lambda: self.on_game_event(msg(type="ready", game="chess", session="s2",
-                                           to=self.tablet_name)),
-            lambda: check(sm.current == "chess" and GAMES["chess"].players == NETWORK
-                          and GAMES["chess"].my_side == 0 and GAMES["chess"].net_ready
-                          and GAMES["chess"].human_turn()
-                          and GAMES["chess"].status == "Czekam na Twój ruch"
-                          and GAMES["chess"].network_color_text == "Kolor Twoich pionków: białe",
-                          f"potwierdzenie: players={GAMES['chess'].players}, side={GAMES['chess'].my_side}, "
-                          f"ready={GAMES['chess'].net_ready}, status={GAMES['chess'].status!r}, "
-                          f"color={GAMES['chess'].network_color_text!r}, "
-                          f"hints={dots(GAMES['chess'].canvas.after)}"),
-            lambda: GAMES["chess"].tap(6, 4),
-            lambda: check(dots(GAMES["chess"].canvas.after) == 2,
-                          "szachy: brak podpowiedzi po wybraniu figury we własnej turze"),
-            lambda: [GAMES["chess"].tap(6, 4), GAMES["chess"].tap(4, 4)],
-            lambda: check(self.net.sent[-1].get("move") == [6, 4, 4, 4],
-                          "biały ruch po akceptacji nie został wysłany"),
-            lambda: self.on_game_event(msg(type="move", game="chess", session="s2",
-                                           to=self.tablet_name, move=[1, 4, 3, 4])),
-            lambda: check(GAMES["chess"].current_side() == 0
-                          and GAMES["chess"].human_turn(),
-                          "ruch czarnych z sieci nie został wykonany"),
-            lambda: [GAMES["chess"].tap(7, 6), GAMES["chess"].tap(5, 5)],
-            lambda: check(self.net.sent[-1].get("move") == [7, 6, 5, 5],
-                          f"ruch nie poszedł do sieci: {self.net.sent[-1]}"),
-            lambda: self.on_game_event(msg(type="leave", game="chess", session="s2",
-                                           to=self.tablet_name)),
-            lambda: check("zakończył" in GAMES["chess"].status, "brak napisu o wyjściu"),
-            # gdy obaj inicjują równocześnie, tablet o niższej nazwie zostaje inicjatorem
-            lambda: self.activate_game_mode(GAMES["chess"], NETWORK, "ha", False),
-            lambda: self.on_game_event({**msg(type="invite", game="chess", session="collision",
-                                              side=0), "from": "!Drugi tablet"}),
-            lambda: check(self._waiting_popup is None and self._invite is not None
-                          and GAMES["chess"].players == 1,
-                          "równoczesne zaproszenia nie zamknęły oczekiwania przegranego"),
-            lambda: self._invite.answer(True),
-            lambda: self.on_game_event(msg(type="ready", game="chess", session="collision",
-                                           to=self.tablet_name)),
-            lambda: check(self._waiting_popup is None and self._join_pending is None
-                          and GAMES["chess"].net_ready,
-                          "po dołączeniu zostało okno oczekiwania inicjatora"),
-            lambda: self.nav("chess"),
-            # sieć: ten tablet zaprasza do warcabów, drugi przyjmuje
-            lambda: self.nav("checkers"),
-            lambda: self.activate_game_mode(GAMES["checkers"], NETWORK, "ha", False, 1),
-            lambda: check(GAMES["checkers"].status == "Oczekiwanie na gracza"
-                          and self.net.sent[-1].get("side") == 1
-                          and self._waiting_popup is not None,
-                          "zaproszenie do warcabów nie pokazuje oczekiwania albo wybranej strony"),
-            lambda: check(self.net.sent[-1]["type"] == "invite", "brak zaproszenia"),
-            lambda: self.on_game_event(msg(type="accept", game="checkers", to=self.tablet_name,
-                                           session=self.net.session)),
-            lambda: check(self._waiting_popup is not None and self.net.sent[-1]["type"] == "ready"
-                          and not GAMES["checkers"].net_ready,
-                          "inicjator zamknął oczekiwanie przed potwierdzeniem"),
-            lambda: self.on_game_event(msg(type="ready_ack", game="checkers",
-                                           to=self.tablet_name, session=self.net.session)),
-            lambda: check(self._waiting_popup is None and GAMES["checkers"].net_ready
-                          and GAMES["checkers"].my_side == 1
-                          and not GAMES["checkers"].human_turn()
-                          and GAMES["checkers"].status == "Czekam na ruch przeciwnika"
-                          and GAMES["checkers"].network_color_text == "Kolor Twoich pionków: czarne",
-                          "akceptacja nie odblokowała stanu warcabów albo strony"),
-            lambda: self.on_game_event(msg(type="move", game="checkers", session=self.net.session,
-                                           to=self.tablet_name, move=[5, 0, 4, 1])),
-            lambda: check(GAMES["checkers"].current_side() == 1
-                          and GAMES["checkers"].human_turn(), "ruch białych nie przekazał tury"),
-            lambda: [GAMES["checkers"].tap(2, 1), GAMES["checkers"].tap(3, 0)],
-            lambda: check(self.net.sent[-1].get("move") == [2, 1, 3, 0],
-                          f"ruch wybraną stroną nie poszedł: {self.net.sent[-1]}"),
-            # sieć: kółko i krzyżyk
-            lambda: self.nav("tictactoe"),
-            lambda: check(self.net.sent[-1]["type"] == "leave", "wyjście z warcabów bez leave"),
-            lambda: setattr(GAMES["tictactoe"], "players", NETWORK),
-            lambda: self.on_game_event(msg(type="accept", game="tictactoe", to=self.tablet_name,
-                                           session=self.net.session)),
-            lambda: self.on_game_event(msg(type="ready_ack", game="tictactoe",
-                                           to=self.tablet_name, session=self.net.session)),
-            lambda: GAMES["tictactoe"].tap(1, 1),
-            lambda: check(self.net.sent[-1].get("move") == [4], "ruch kółka nie poszedł"),
-            lambda: self.on_game_event(msg(type="move", game="tictactoe", session=self.net.session,
-                                           to=self.tablet_name, move=[0])),
-            lambda: check(GAMES["tictactoe"].cells[0] == 1, "kółko rywala nie postawione"),
+            *network_steps(self),
             # przyciski tabletu: w grze nic nie robią, na ekranie startowym systemowo
             lambda: check(self._games_key(None, 27) is True and sm.current == "tictactoe",
                           "Wstecz w grze nie powinno nic robić"),
@@ -693,24 +674,6 @@ class Smoke(main.DzieciApp):
                           and self.exit_popup in main.Window.children,
                           f"wyjście: okno po 2 razy Tak ({self.exit_popup.info.text})"),
             lambda: self.exit_popup.dismiss(),
-            # Internet: wykryty serwer jest przyjmowany automatycznie, bez okna zaproszenia
-            lambda: setattr(self, "real_direct", self.direct),
-            lambda: setattr(self, "direct", FakeDirect(self.tablet_name)),
-            lambda: self.on_game_event(msg(type="invite", game="tictactoe", session="auto",
-                                           _via="direct")),
-            lambda: check(self._invite is None and self._join_pending is not None
-                          and GAMES["tictactoe"].players == 2
-                          and self.direct.sent[-1]["type"] == "accept",
-                          "Internet nie zaakceptował automatycznie wykrytego serwera"),
-            lambda: self.on_game_event(msg(type="ready", game="tictactoe", session="auto",
-                                           to=self.tablet_name, _via="direct")),
-            lambda: check(GAMES["tictactoe"].players == NETWORK
-                          and GAMES["tictactoe"].link == "direct"
-                          and GAMES["tictactoe"].net_ready
-                          and self.direct.sent[-1]["type"] == "ready_ack",
-                          "Internet nie uruchomił gry po potwierdzeniu połączenia"),
-            lambda: self.nav("home"),
-            lambda: setattr(self, "direct", self.real_direct),
             # kropki: z komputerem i we dwóch, potem przez sieć (ruch to cała lista kresek)
             lambda: self.nav("dots"),
             lambda: setattr(GAMES["dots"], "players", 2),
@@ -720,45 +683,37 @@ class Smoke(main.DzieciApp):
             lambda: setattr(GAMES["dots"], "players", 1),
             *[lambda: GAMES["dots"].tap(random.randrange(6), random.randrange(6)) for _ in range(30)],
             None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            lambda: setattr(GAMES["dots"], "players", NETWORK),
-            lambda: self.on_game_event(msg(type="accept", game="dots", to=self.tablet_name,
-                                           session=self.net.session)),
-            lambda: self.on_game_event(msg(type="ready_ack", game="dots",
-                                           to=self.tablet_name, session=self.net.session)),
+            lambda: go_network(self, "dots"),
             lambda: GAMES["dots"].play(0),
-            lambda: check(self.net.sent[-1].get("move") == [0], f"kropki: {self.net.sent[-1]}"),
-            lambda: self.on_game_event(msg(type="move", game="dots", session=self.net.session,
-                                           to=self.tablet_name, move=[0, 1, 2])),
+            lambda: check(sent(self) == [0], f"kropki: {sent(self)}"),
+            lambda: peer(self, 0, 1, 2),
             lambda: check(GAMES["dots"].history == [0, 1] and GAMES["dots"].current_side() == 0,
                           f"kropki: kreski z sieci {GAMES['dots'].history}"),
             # statki: wejście na ekran zaprasza, drugi tablet przyjmuje, strzały i odpowiedzi
-            lambda: [self.nav("ships"), GAMES["ships"].set_mode(NETWORK)],
-            None, None, None, None, None, None, None, None, None, None,
-            lambda: check(self.net.sent[-1]["type"] == "invite" and self.net.sent[-1]["game"] == "ships",
-                          f"statki: brak zaproszenia {self.net.sent[-1]}"),
-            lambda: self.on_game_event(msg(type="accept", game="ships", to=self.tablet_name,
-                                           session=self.net.session)),
-            lambda: self.on_game_event(msg(type="ready_ack", game="ships",
-                                           to=self.tablet_name, session=self.net.session)),
-            lambda: check(GAMES["ships"].status == "Czekam na Twój ruch",
-                          "statki: brak informacji o własnej turze"),
+            lambda: self.nav("ships"),
+            lambda: go_network(self, "ships"),
+            lambda: check(self.net.center.sent[-1] == {"type": "game_side", "game": "ships", "side": 0},
+                          "statki: strona bez wyboru nie poszła sama"),
+            lambda: check(GAMES["ships"].status.startswith("Strzela Mateusz"),
+                          f"statki: {GAMES['ships'].status}"),
             lambda: GAMES["ships"].shuffle(),
             lambda: GAMES["ships"].tap(0, 0),
-            lambda: check(self.net.sent[-1].get("move") == [0, 0, 0] and GAMES["ships"].waiting,
-                          f"statki: strzał nie poszedł {self.net.sent[-1]}"),
-            lambda: check(GAMES["ships"].status == "Czekam na ruch przeciwnika",
-                          "statki: brak informacji o oczekiwaniu na przeciwnika"),
+            lambda: check(sent(self) == [0, 0, 0] and GAMES["ships"].waiting,
+                          f"statki: strzał nie poszedł {sent(self)}"),
             lambda: GAMES["ships"].tap(5, 5),         # czekam na wynik - drugi strzał nic nie robi
-            lambda: check(self.net.sent[-1].get("move") == [0, 0, 0], "statki: dwa strzały naraz"),
-            lambda: self.on_game_event(msg(type="move", game="ships", session=self.net.session,
-                                           to=self.tablet_name, move=[1, 0, 0, 0])),
-            lambda: check(GAMES["ships"].current_side() == 1 and GAMES["ships"].started,
-                          "statki: po pudle kolej nie przeszła"),
-            lambda: self.on_game_event(msg(type="move", game="ships", session=self.net.session,
-                                           to=self.tablet_name, move=[0, *GAMES["ships"].ships[-1][0]])),
-            lambda: check(self.net.sent[-1].get("move", [None])[0] == 1
-                          and self.net.sent[-1]["move"][3] == 2,
-                          f"statki: brak odpowiedzi o zatopieniu {self.net.sent[-1]}"),
+            lambda: check(sent(self) == [0, 0, 0], "statki: dwa strzały naraz"),
+            lambda: peer(self, 1, 0, 0, 2, 0, 0),     # zatopiony jednomasztowiec w rogu
+            lambda: check(GAMES["ships"].known_empty() == {(0, 1), (1, 0), (1, 1)},
+                          f"statki: puste pola przy zatopionym {GAMES['ships'].known_empty()}"),
+            lambda: GAMES["ships"].tap(1, 1),         # puste na pewno - strzał nie idzie
+            lambda: check(not GAMES["ships"].waiting, "statki: strzał w puste pole"),
+            lambda: GAMES["ships"].tap(5, 5),
+            lambda: peer(self, 1, 5, 5, 0),
+            lambda: check(GAMES["ships"].current_side() == 1 and GAMES["ships"].started
+                          and GAMES["ships"].status == "Strzela Antek", "statki: po pudle kolej nie przeszła"),
+            lambda: peer(self, 0, *GAMES["ships"].ships[-1][0]),
+            lambda: check(sent(self)[0] == 1 and sent(self)[3] == 2,
+                          f"statki: brak odpowiedzi o zatopieniu {sent(self)}"),
             lambda: check(GAMES["ships"].current_side() == 1, "statki: po trafieniu strzela dalej rywal"),
             # statki z komputerem: mój strzał, potem strzały komputera
             lambda: GAMES["ships"].set_mode(1),
@@ -771,33 +726,6 @@ class Smoke(main.DzieciApp):
             None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
             None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
             lambda: check(len(GAMES["ships"].incoming) >= 1, "statki: komputer nie strzelał"),
-            # gra bezpośrednia (bez HA): prawdziwe gniazda TCP na tym komputerze
-            lambda: [self.nav("tictactoe"), GAMES["tictactoe"].set_mode(NETWORK, "direct")],
-            lambda: check(self.direct is not None and self.direct.session
-                          and self.direct._server is not None, "bezpośrednio: brak serwera"),
-            lambda: setattr(self, "peer", DirectNet(PEER, self.peer_events.append)),
-            lambda: self.peer.accept({"session": self.direct.session, "from": self.tablet_name,
-                                      "game": "tictactoe", "_addr": "127.0.0.1",
-                                      "port": self.direct._server.getsockname()[1]}),
-            None, None, None, None, None, None, None, None, None, None,
-            lambda: check(any(m.get("type") == "ready" for m in self.peer_events),
-                          f"bezpośrednio: brak potwierdzenia serwera {self.peer_events}"),
-            lambda: self.peer.ready_ack("tictactoe"),
-            None, None, None, None, None, None, None, None, None, None,
-            lambda: check(GAMES["tictactoe"].net_ready and GAMES["tictactoe"].link == "direct",
-                          "bezpośrednio: drugi tablet nie dołączył"),
-            lambda: GAMES["tictactoe"].tap(1, 1),
-            None, None, None, None, None, None, None, None, None, None,
-            lambda: check(any(m.get("type") == "move" and m.get("move") == [4]
-                              for m in self.peer_events), f"bezpośrednio: ruch nie doszedł {self.peer_events}"),
-            lambda: self.peer.send_move("tictactoe", [0]),
-            None, None, None, None, None, None, None, None, None, None,
-            lambda: check(GAMES["tictactoe"].cells[0] == 1, "bezpośrednio: ruch drugiego tabletu"),
-            lambda: self.peer.leave("tictactoe"),
-            None, None, None, None, None, None, None, None, None, None,
-            lambda: check("zakończył" in GAMES["tictactoe"].status,
-                          f"bezpośrednio: brak końca gry ({GAMES['tictactoe'].status})"),
-            lambda: GAMES["tictactoe"].set_mode(2),
             # polskie kropki: otoczenie niebieskiej kropki czerwonymi, komputer, sieć
             lambda: self.nav("pdots"),
             lambda: setattr(GAMES["pdots"], "players", 2),
@@ -812,15 +740,10 @@ class Smoke(main.DzieciApp):
             None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
             lambda: GAMES["pdots"].finish_button(),
             lambda: check(GAMES["pdots"].finished, "polskie kropki: Zakończ nie kończy gry"),
-            lambda: setattr(GAMES["pdots"], "players", NETWORK),
-            lambda: self.on_game_event(msg(type="accept", game="pdots", to=self.tablet_name,
-                                           session=self.net.session)),
-            lambda: self.on_game_event(msg(type="ready_ack", game="pdots",
-                                           to=self.tablet_name, session=self.net.session)),
+            lambda: go_network(self, "pdots"),
             lambda: GAMES["pdots"].tap(2, 2),
-            lambda: check(self.net.sent[-1].get("move") == [28], f"polskie kropki: {self.net.sent[-1]}"),
-            lambda: self.on_game_event(msg(type="move", game="pdots", session=self.net.session,
-                                           to=self.tablet_name, move=[29])),
+            lambda: check(sent(self) == [28], f"polskie kropki: {sent(self)}"),
+            lambda: peer(self, 29),
             lambda: check(GAMES["pdots"].owner[29] == 1, "polskie kropki: ruch z sieci"),
             # tetris i wąż: przyciski i kroki gry aż do końca
             lambda: self.nav("tetris"),
@@ -860,21 +783,20 @@ class Smoke(main.DzieciApp):
             *[lambda: GAMES["football"].play(random.choice(GAMES["football"].legal() or [(0, 0)]))
               for _ in range(30)],
             None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            lambda: setattr(GAMES["football"], "players", NETWORK),
-            lambda: self.on_game_event(msg(type="accept", game="football", to=self.tablet_name,
-                                           session=self.net.session)),
-            lambda: self.on_game_event(msg(type="ready_ack", game="football",
-                                           to=self.tablet_name, session=self.net.session)),
+            lambda: go_network(self, "football"),
             lambda: [GAMES["football"].redraw(),
                      check(dots(GAMES["football"].canvas) > 2,
                            "piłkarzyki nie pokazują podpowiedzi w Twojej turze sieciowej")],
             lambda: GAMES["football"].tap(4, 4),
-            lambda: check(self.net.sent[-1].get("move") == [5 * 9 + 4],
-                          f"piłkarzyki: {self.net.sent[-1]}"),
-            lambda: self.on_game_event(msg(type="move", game="football", session=self.net.session,
-                                           to=self.tablet_name, move=[5 * 9 + 4, 4 * 9 + 3])),
+            lambda: check(sent(self) == [5 * 9 + 4], f"piłkarzyki: {sent(self)}"),
+            lambda: peer(self, 5 * 9 + 4, 4 * 9 + 3),
             lambda: check(GAMES["football"].ball == (3, 3) and GAMES["football"].current_side() == 0,
                           f"piłkarzyki: ruch z sieci {GAMES['football'].ball}"),
+            # niebiescy z komputerem: zaczynają, ich bramka do zdobycia też jest na górze
+            lambda: GAMES["football"].set_mode(1, 1),
+            lambda: check(GAMES["football"].human_turn()
+                          and GAMES["football"].pos_of((11, 4))[1] > GAMES["football"].pos_of((-1, 4))[1],
+                          "piłkarzyki: niebiescy nie atakują górnej bramki"),
             *logic_game_steps(self, sm),
             # przyciski Poprzednia / Następna gra i piosenka
             lambda: self.nav("maze"),

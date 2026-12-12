@@ -1,4 +1,4 @@
-"""Szachy dla dwóch graczy na jednym tablecie (Gracz 1 - białe, od dołu).
+"""Szachy (białe zaczynają). Gracz wybiera kolor - jego figury są na dole.
 
 Pełne zasady ruchu: roszada (gdy król i wieża się nie ruszały, pola między nimi są
 puste, a król nie jest szachowany ani nie przechodzi przez atakowane pole), bicie
@@ -6,8 +6,7 @@ w przelocie, promocja piona (zawsze na hetmana), zakaz ruchu odsłaniającego w�
 króla. Koniec gry: mat (wygrywa gracz, który go dał) albo pat (remis).
 Figury rysowane znakami Unicode z czcionki DejaVu Sans (assets/fonts_dzieci).
 
-Gra z komputerem (1 gracz): dziecko gra białymi, komputer czarnymi na poziomie łatwym -
-zwykle zbija najcenniejszą figurę, jaką może, a poza tym gra losowo (nie liczy wariantów).
+Gra z komputerem (1 gracz), poziom łatwy: komputer zwykle zbija najcenniejszą figurę, jaką może, a poza tym gra losowo (nie liczy wariantów).
 Gra przez sieć: ruch wysyłany jako [r0, c0, r1, c1].
 """
 import random
@@ -184,7 +183,10 @@ def legal_moves(state):
 class Chess(BoardWidget):
     SIZE = N
     GAME = "chess"
-    DOT = True                  # kolor strony jako kółko obok napisu
+    MARKS = (("disc", (0.97, 0.96, 0.92, 1)), ("disc", (0.12, 0.12, 0.14, 1)))
+    CHOICES = ("Białe", "Czarne")
+    FIRST = 0
+    FLIP = True
 
     def __init__(self, **kwargs):
         self.state = initial()
@@ -279,6 +281,7 @@ class Chess(BoardWidget):
         else:
             self.selected = None
         self.redraw()
+
     def redraw(self):
         c = self.cell
         board = self.state["board"]

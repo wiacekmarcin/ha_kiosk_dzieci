@@ -7,17 +7,23 @@ Wstecz i Menu obsługuje GamesHost (zawsze bez reakcji). Przy pierwszym przypię
 pyta "Przypiąć aplikację?" - trzeba potwierdzić; na tabletach z aplikacją jako
 właścicielem urządzenia (device owner, tylko Kiosk dzieci - klasa AdminReceiver) przypięcie
 jest ciche, nie da się go zdjąć gestem, a aplikacja jest stałym ekranem głównym.
-Wyjście: przycisk na dole menu -> okno potwierdzenia, "Tak" trzeba nacisnąć EXIT_PRESSES
-razy (dziecko nie wyjdzie przypadkiem). Wyjście zdejmuje przypięcie i otwiera zwykły ekran
+Wyjście: przycisk domu w menu przytrzymany przez EXIT_HOLD_SECONDS (HoldHomeButton; od
+PROGRESS_AFTER s wokół przycisku narasta pierścień) -> okno potwierdzenia, "Tak" trzeba
+nacisnąć EXIT_PRESSES razy (dziecko nie wyjdzie przypadkiem). Krótkie dotknięcie przycisku
+domu działa jak zwykle. Wyjście zdejmuje przypięcie i otwiera zwykły ekran
 główny tabletu (inna aplikacja "Home" niż ta), bo ta aplikacja jest ekranem głównym i
 sama by się zaraz uruchomiła ponownie.
 """
 import os
+import time
 
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.graphics import Color, RoundedRectangle
 from kivy.logger import Logger
+from kivy.properties import NumericProperty, StringProperty
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
@@ -25,6 +31,8 @@ from kivy.uix.modalview import ModalView
 from kivy.utils import platform
 
 EXIT_PRESSES = 3
+EXIT_HOLD_SECONDS = 10          # przytrzymanie przycisku domu otwiera okno wyjścia
+PROGRESS_AFTER = 2              # s - od tej chwili widać pierścień postępu
 # gry instalowane osobno (APK), które wolno uruchomić w trybie kiosku - kafelki w menu Gry
 # (GameTile z package, GamesHost.launch_app); po wyjściu z gry wraca kiosk
 EXTERNAL_APPS = ["com.agateau.tinywheels.android"]     # Pixel Wheels - wyścigi (F-Droid)
@@ -184,3 +192,45 @@ class ExitPopup(ModalView):
 
 def ask_exit():
     ExitPopup().open()
+
+
+class HoldHomeButton(ButtonBehavior, AnchorLayout):
+    """Przycisk domu w menu: krótkie dotknięcie - app.nav(target), przytrzymanie przez
+    EXIT_HOLD_SECONDS - okno wyjścia z aplikacji. progress (0-1) rysuje pierścień wokół
+    przycisku (wygląd w kv aplikacji: <HoldHomeButton>)."""
+    target = StringProperty("home")
+    icon = StringProperty("")
+    code = NumericProperty(0)
+    progress = NumericProperty(0)
+
+    def __init__(self, **kwargs):
+        self._event = None
+        self._started = 0.0
+        self._fired = False
+        super().__init__(**kwargs)
+
+    def on_press(self):
+        self._stop()
+        self._started = time.monotonic()
+        self._fired = False
+        self._event = Clock.schedule_interval(self._tick, 0.05)
+
+    def _tick(self, _dt):
+        held = time.monotonic() - self._started
+        self.progress = 0 if held < PROGRESS_AFTER else min(1.0, held / EXIT_HOLD_SECONDS)
+        if held >= EXIT_HOLD_SECONDS:
+            self._fired = True
+            self._stop()
+            ask_exit()
+
+    def on_release(self):
+        self._stop()
+        if not self._fired:
+            App.get_running_app().nav(self.target)
+        self._fired = False
+
+    def _stop(self):
+        if self._event is not None:
+            self._event.cancel()
+            self._event = None
+        self.progress = 0

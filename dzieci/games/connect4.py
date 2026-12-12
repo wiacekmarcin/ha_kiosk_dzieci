@@ -2,8 +2,8 @@
 do kolumny - krążek spada na najniższe wolne miejsce. Wygrywa ten, kto ułoży cztery swoje
 krążki w linii: poziomo, pionowo albo po skosie. Pełna plansza bez czwórki to remis.
 
-Tryby: z komputerem, dwóch graczy na jednym tablecie albo przez sieć (zaczyna zapraszający,
-czerwonymi). Stuknięcie w dowolne miejsce kolumny wrzuca do niej krążek; nad kolumnami,
+Tryby: z komputerem, dwóch graczy na jednym tablecie albo przez sieć (zaczyna ten, kto
+wybierał kolor). Stuknięcie w dowolne miejsce kolumny wrzuca do niej krążek; nad kolumnami,
 w które można wrzucić, w swojej kolejce widać zielone kropki. Ruch w sieci: [kolumna].
 
 Komputer (poziom łatwy-średni): wygrywa, gdy może; blokuje czwórkę przeciwnika; nie wrzuca
@@ -81,7 +81,8 @@ def choose_column(grid, side) -> int:
 class Connect4(BoardWidget):
     SIZE = COLS                         # górny rząd planszy: miejsce na podpowiedzi
     GAME = "connect4"
-    SIDE_NAMES = ("czerwone", "żółte")
+    MARKS = (("disc", DISCS[0]), ("disc", DISCS[1]))
+    CHOICES = ("Czerwone", "Żółte")
 
     def __init__(self, **kwargs):
         self.grid = [[None] * COLS for _ in range(ROWS)]
@@ -95,7 +96,7 @@ class Connect4(BoardWidget):
     # --- partia ------------------------------------------------------------------------
     def new_game(self, *_):
         self.grid = [[None] * COLS for _ in range(ROWS)]
-        self.player = 0
+        self.player = self.starter
         self.finished = False
         self.win_line = None
         self.last = None

@@ -12,19 +12,46 @@
     code: 0
     target: ""
     size_hint_y: None
-    height: 74
+    # 10 przycisków w menu: 66 px, żeby razem z podpisami mieściły się w 800 px ekranu
+    height: 66
     on_release: app.nav(self.target)
     canvas.before:
         Color:
             rgba: (1, 1, 1, 0.20) if self.state == "down" else (1, 1, 1, 0.07)
         RoundedRectangle:
-            pos: self.center_x - 34, self.center_y - 34
-            size: 68, 68
-            radius: [22]
+            pos: self.center_x - 30, self.center_y - 30
+            size: 60, 60
+            radius: [20]
     Label:
         text: chr(root.code) if root.code else icons.glyph(root.icon)
         font_name: icons.FONT_NAME
-        font_size: "42sp"
+        font_size: "38sp"
+        color: WARM
+        size_hint: None, None
+        size: self.texture_size
+
+# Przycisk domu w menu (dzieci/kiosklock.py): dotknięcie - ekran startowy, przytrzymanie
+# przez 10 s - okno wyjścia z aplikacji; pierścień pokazuje postęp przytrzymania
+<HoldHomeButton>:
+    size_hint_y: None
+    height: 66
+    canvas.before:
+        Color:
+            rgba: (1, 1, 1, 0.20) if self.state == "down" else (1, 1, 1, 0.07)
+        RoundedRectangle:
+            pos: self.center_x - 30, self.center_y - 30
+            size: 60, 60
+            radius: [20]
+    canvas.after:
+        Color:
+            rgba: (1.0, 0.84, 0.40, 1) if self.progress > 0 else (0, 0, 0, 0)
+        Line:
+            circle: (self.center_x, self.center_y, 36, 0, 360 * self.progress)
+            width: 4
+    Label:
+        text: chr(root.code) if root.code else icons.glyph(root.icon)
+        font_name: icons.FONT_NAME
+        font_size: "38sp"
         color: WARM
         size_hint: None, None
         size: self.texture_size
@@ -269,6 +296,10 @@ BoxLayout:
         SlideScreen:
         MastermindScreen:
         MazeScreen:
+        # odbiór obrazu z telefonu - kiosk/kv/cast.kv
+        CastScreen:
+            name: "cast"
+            exit_target: "home"
         # muzyka - dzieci/music/muzyka.kv
         MusicScreen:
         # kolorowanki - dzieci/coloring/kolorowanki.kv
@@ -295,7 +326,8 @@ BoxLayout:
             Rectangle:
                 pos: self.pos
                 size: self.size
-        RailButton:
+        HoldHomeButton:
+            # dom: dotknięcie - ekran startowy, przytrzymanie 10 s - wyjście z aplikacji
             icon: "home"
             target: "home"
         RailButton:
@@ -322,14 +354,14 @@ BoxLayout:
             code: 0xF02F9
             target: "gallery"
         RailButton:
+            # cast z Material Design Icons - odbiór obrazu z telefonu (kiosk/screencast.py)
+            code: 0xF0118
+            target: "cast"
+        RailButton:
             # monitor z Material Design Icons - wygaszacz ekranu
             code: 0xF0379
             target: "screensaver"
         Widget:
-        RailButton:
-            # exit-run z Material Design Icons - wyjście z aplikacji (3 razy „Tak”)
-            code: 0xF0425
-            target: "exit"
         Label:
             text: ("v" + app.app_version) if app.app_version else ""
             font_size: "13sp"

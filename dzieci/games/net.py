@@ -1,164 +1,94 @@
-"""Gra przez sieć między tabletami - przez Home Assistant, jak wiadomości głosowe.
+"""Gra przez sieć między tabletami przez serwer gier: Kiosk Center (dodatek HA), a gdy jest
+niedostępny - zastępczy serwer w telefonie (aplikacja "Ekran na tablety").
 
-Każdy komunikat to nowy stan encji ENTITY (unikalne id) z atrybutami:
-    type    - invite (zaproszenie do wszystkich), accept, ready, ready_ack, decline, move, leave
-    game    - tictactoe, checkers albo chess
-    session - id partii (nadaje zapraszający)
-    from    - nazwa tabletu nadawcy, to - nazwa tabletu odbiorcy (poza invite)
-    move    - ruch (lista liczb), seq - numer ruchu w partii
-    time    - czas nadania (UTC); starsze niż MAX_AGE s komunikaty są pomijane.
-Każdy tablet czyta encję co POLL_SECONDS s w osobnym wątku; nowe komunikaty od innych
-tabletów trafiają do on_event(atrybuty) w wątku interfejsu (Clock).
-Ruchy są na zmianę, więc jeden stan encji naraz wystarcza (nadawca zawsze czeka na
-odpowiedź drugiej strony).
+Gra zaczyna się dopiero, gdy oba tablety zgłoszą tę samą grę (opis ramek:
+ha_kiosk_center/kiosk_center/center/games.py). Połączenie z serwerem: kiosk/center.py.
+
+on_event(zdarzenie) w wątku interfejsu:
+    {"type": "wait", "game", "first"}                     zgłoszenie przyjęte
+    {"type": "start", "game", "side", "first", "nick"}    partia się zaczyna
+    {"type": "move", "game", "move"}, {"type": "leave", "game"}  z drugiego tabletu
+    {"type": "offline"}                                   zerwane połączenie z serwerem
 """
-import threading
-import uuid
-from datetime import datetime, timezone
-
-import requests
-from kivy.clock import Clock
-from kivy.logger import Logger
-
-ENTITY = "sensor.kiosk_gra"
-POLL_SECONDS = 1.0
-MAX_AGE = 90
 
 
 class GameNet:
-    def __init__(self, settings: dict, name: str, on_event, center=None):
-        """center - połączenie z Kiosk Center (kiosk/center.py): gdy jest aktywne, komunikaty
-        gry idą przez centrum zamiast przez encję HA."""
-        self.center = center
-        if center is not None:
-            center.on("game", self._center_event)
-        self.base = settings["url"].rstrip("/")
-        self.headers = {"Authorization": f"Bearer {settings['token']}"}
-        self.name = name
-        self.on_event = on_event
-        self.session = None             # id bieżącej partii sieciowej
-        self.peer = None                # nazwa tabletu przeciwnika
-        self._session_via = None         # kanał zaproszenia: centrum albo HA
-        self.seq = 0
-        self._seen = None
-        self._stop = threading.Event()
-        self._lock = threading.Lock()
-        threading.Thread(target=self._run, name="ha-game", daemon=True).start()
+    def __init__(self, center, nick: str, on_event):
+        self.center, self.nick, self.on_event = center, nick, on_event
+        self.session = self.peer = self.game = None     # bieżąca partia
+        self.requested = None                            # gra, na którą czeka zgłoszenie
+        center.game_busy = lambda: bool(self.session or self.requested)
+        center.on("game_wait", self._wait)
+        center.on("game_start", self._start)
+        center.on("game", self._message)
+        center.on("disconnected", self._offline)
 
-    # --- wysyłanie ----------------------------------------------------------------------
-    def _post(self, payload: dict, via=None):
-        via = via or self._session_via
-        if via is None:
-            via = "center" if self.center and self.center.connected else "ha"
-        if via == "center":
-            if self.center and self.center.connected:
-                if self.center.send({"type": "game", "to": payload.get("to") or "*",
-                                     "msg": {"from": self.name, **payload}}):
-                    return
-                Logger.warning(f"Gra: centrum nie przyjęło komunikatu {payload.get('type')}")
-            else:
-                Logger.warning(f"Gra: brak połączenia z centrum dla {payload.get('type')}")
-            return
-        state = uuid.uuid4().hex[:12]
-        self._seen = state              # własnego komunikatu nie przetwarzamy
-        attrs = {"friendly_name": "Gra między tabletami", "icon": "mdi:gamepad-variant",
-                 "from": self.name, "time": datetime.now(timezone.utc).isoformat(), **payload}
+    @property
+    def online(self) -> bool:
+        return self.center.online
 
-        def work():
-            with self._lock:            # komunikaty jeden po drugim, w kolejności
-                try:
-                    requests.post(f"{self.base}/api/states/{ENTITY}", headers=self.headers,
-                                  json={"state": state, "attributes": attrs},
-                                  timeout=10).raise_for_status()
-                except Exception as e:  # noqa: BLE001
-                    Logger.warning(f"Gra: błąd wysyłania {payload.get('type')}: {e}")
-        threading.Thread(target=work, daemon=True).start()
+    def wake(self):
+        """Brak połączenia: szukaj serwera od razu, bez czekania na kolejną próbę."""
+        self.center.wake()
 
-    def invite(self, game: str, side: int = 0):
-        self.session, self.peer, self.seq = uuid.uuid4().hex[:8], None, 0
-        self._session_via = "center" if self.center and self.center.connected else "ha"
-        self.game = game                # gra bieżącej partii (leave tylko z jej planszy)
-        self._post({"type": "invite", "game": game, "session": self.session, "side": side})
+    # --- zgłoszenia ------------------------------------------------------------------------
+    def request(self, game: str) -> bool:
+        if self._send({"type": "game_request", "game": game, "nick": self.nick}):
+            self.requested = game
+            return True
+        return False
 
-    def accept(self, msg: dict):
-        self.session, self.peer, self.seq = msg["session"], msg["from"], 0
-        self._session_via = msg.get("_via", "ha")
-        self.game = msg["game"]
-        self._post({"type": "accept", "game": msg["game"], "session": self.session,
-                    "to": self.peer})
+    def choose_side(self, game: str, side: int):
+        self._send({"type": "game_side", "game": game, "side": side})
 
-    def ready(self, game: str):
-        if self.session:
-            self._post({"type": "ready", "game": game, "session": self.session, "to": self.peer})
+    def cancel(self):
+        if self.requested:
+            self._send({"type": "game_cancel", "game": self.requested})
+        self.requested = None
 
-    def ready_ack(self, game: str):
-        if self.session:
-            self._post({"type": "ready_ack", "game": game, "session": self.session,
-                        "to": self.peer})
-
-    def decline(self, msg: dict):
-        self._post({"type": "decline", "game": msg.get("game"), "session": msg["session"],
-                    "to": msg["from"]}, via=msg.get("_via", "ha"))
-
+    # --- partia ------------------------------------------------------------------------------
     def send_move(self, game: str, move):
-        if not self.session:
-            return
-        self.seq += 1
-        self._post({"type": "move", "game": game, "session": self.session, "to": self.peer,
-                    "seq": self.seq, "move": list(move)})
+        if self.session and game == self.game:
+            self._post({"type": "move", "game": game, "session": self.session, "move": list(move)})
 
-    def leave(self, game: str):
+    def leave(self):
         if self.session:
-            self._post({"type": "leave", "game": game, "session": self.session,
-                        "to": self.peer})
+            self._post({"type": "leave", "game": self.game, "session": self.session})
         self.session = self.peer = self.game = None
-        self._session_via = None
 
-    def mine(self, msg: dict) -> bool:
-        """Komunikat dotyczy mojej bieżącej partii i jest do mnie."""
-        return bool(self.session) and msg.get("session") == self.session \
-            and msg.get("to") == self.name
+    def _post(self, msg: dict):
+        self._send({"type": "game", "to": self.peer, "msg": msg})
 
-    # --- odbiór -------------------------------------------------------------------------
-    def _run(self):
-        while not self._stop.is_set():
-            if not (self.center and self.center.connected):    # z centrum - bez odpytywania HA
-                try:
-                    self._poll()
-                except Exception as e:      # noqa: BLE001
-                    Logger.debug(f"Gra: odczyt: {e}")
-            self._stop.wait(POLL_SECONDS)
+    def _send(self, frame: dict) -> bool:
+        return self.center.send_game(frame)
 
-    def _center_event(self, header: dict, _data):
-        """Komunikat gry od drugiego tabletu przez Kiosk Center (wątek UI)."""
-        msg = dict(header.get("msg") or {})
-        msg["from"] = header.get("from", msg.get("from"))
-        if msg.get("type") and msg["from"] != self.name:
-            msg["_via"] = "center"
-            self.on_event(msg)
+    # --- ramki z serwera ----------------------------------------------------------------------
+    def _wait(self, header: dict, _data=None):
+        if header.get("game") == self.requested:
+            self.on_event({"type": "wait", "game": self.requested, "first": bool(header.get("first"))})
 
-    def _poll(self):
-        r = requests.get(f"{self.base}/api/states/{ENTITY}", headers=self.headers, timeout=10)
-        if r.status_code == 404:
+    def _start(self, header: dict, _data=None):
+        if header.get("game") != self.requested:
+            return                      # zgłoszenie wycofane w ostatniej chwili
+        self.requested = None
+        self.session, self.peer = header.get("session"), header.get("peer")
+        self.game = header["game"]
+        self.on_event({"type": "start", "game": self.game, "side": int(header.get("side", 0)),
+                       "first": bool(header.get("first")),
+                       "nick": header.get("peer_nick") or self.peer or "Przeciwnik"})
+
+    def _message(self, header: dict, _data=None):
+        msg = header.get("msg") or {}
+        if not self.session or msg.get("session") != self.session:
             return
-        r.raise_for_status()
-        data = r.json()
-        state, attrs = data.get("state"), data.get("attributes", {})
-        if state == self._seen:
-            return
-        self._seen = state
-        if attrs.get("from") == self.name or not attrs.get("type"):
-            return
-        try:
-            sent = datetime.fromisoformat(attrs.get("time", ""))
-            if (datetime.now(timezone.utc) - sent).total_seconds() > MAX_AGE:
-                return
-        except ValueError:
-            return
-        incoming = dict(attrs)
-        incoming["_via"] = "ha"
-        Clock.schedule_once(lambda _dt, a=incoming: self.on_event(a))
+        game = self.game
+        if msg.get("type") == "leave":
+            self.session = self.peer = self.game = None
+            self.on_event({"type": "leave", "game": game})
+        elif msg.get("type") == "move":
+            self.on_event({"type": "move", "game": game, "move": msg.get("move") or []})
 
-    def stop(self):
-        self._stop.set()
-
+    def _offline(self, _header=None, _data=None):
+        game = self.game
+        self.session = self.peer = self.game = self.requested = None
+        self.on_event({"type": "offline", "game": game})

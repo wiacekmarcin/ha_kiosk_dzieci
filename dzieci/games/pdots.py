@@ -11,6 +11,7 @@ import random
 from kivy.graphics import Color, Ellipse, Line, Rectangle, RoundedRectangle
 
 from dzieci.games.board import NETWORK, BoardWidget
+from dzieci.games.status import SIGN
 
 N = 13
 END = -1
@@ -35,7 +36,8 @@ def neighbors4(i):
 class PolishDots(BoardWidget):
     SIZE = N
     GAME = "pdots"
-    SIDE_NAMES = ("czerwone", "niebieskie")
+    MARKS = (("disc", COLORS[0]), ("disc", COLORS[1]))
+    CHOICES = ("Czerwone", "Niebieskie")
 
     def __init__(self, **kwargs):
         self._reset()
@@ -55,6 +57,7 @@ class PolishDots(BoardWidget):
     # --- partia ---------------------------------------------------------------------
     def new_game(self, *_):
         self._reset()
+        self.player = self.starter
         self.refresh_status()
         self.redraw()
         self.schedule_ai()
@@ -64,7 +67,10 @@ class PolishDots(BoardWidget):
 
     def refresh_status(self):
         if not self.finished:
-            self.status = f"{self.turn_text(self.player)}   zdobyte: {self.score[0]} : {self.score[1]}"
+            self.status = f"{self.turn_text(self.player)}     zdobyte: {self.score_text()}"
+
+    def score_text(self):
+        return f"{SIGN[0]} {self.score[0]} : {self.score[1]} {SIGN[1]}"
 
     def free(self, i):
         return self.owner[i] is None and self.area[i] is None
@@ -107,8 +113,8 @@ class PolishDots(BoardWidget):
     def _finish(self):
         self.finished = True
         a, b = self.score
-        self.status = (f"Remis!   {a} : {b}" if a == b else
-                       f"{self.winner_text(0 if a > b else 1)}   {a} : {b}")
+        self.status = (f"Remis!     {self.score_text()}" if a == b else
+                       f"{self.winner_text(0 if a > b else 1)}     {self.score_text()}")
         self.game_over(None if a == b else (0 if a > b else 1))
         self.redraw()
 
@@ -163,8 +169,8 @@ class PolishDots(BoardWidget):
         best, gain = None, 0
         if random.random() < GREEDY:
             for k in free:
-                self.owner[k] = 1
-                g = self._capture(1, apply=False)
+                self.owner[k] = self.player
+                g = self._capture(self.player, apply=False)
                 self.owner[k] = None
                 if g > gain:
                     best, gain = k, g

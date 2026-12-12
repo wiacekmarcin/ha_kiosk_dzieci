@@ -1,70 +1,51 @@
 """Wspólna podstawa gier planszowych: kwadratowa plansza wyśrodkowana w widżecie,
-stukanie w pola i tryb gry.
+stukanie w pola, tryb gry, strony graczy i napisy o kolejce.
 
 Ruch zawsze dwoma stuknięciami: stuknięcie pionka pokazuje zielone kropki na dozwolonych
 polach, stuknięcie w pole z kropką przesuwa pionek (bez przeciągania palcem).
 
 Tryby (players): 2 - dwóch graczy na jednym tablecie, 1 - gra z komputerem (poziom łatwy),
-0 - gra przez sieć z innym tabletem. Połączenie sieciowe (link): "ha" - przez Home Assistant
-(moduł net), "direct" - bezpośrednio między tabletami, bez HA (moduł direct, przycisk
-"Internet"). W warcabach i szachach zapraszający wybiera stronę, a drugi tablet dostaje
-przeciwną. Każdy tablet stuka tylko w swojej kolejce.
+0 - gra przez sieć z innym tabletem (Kiosk Center w HA albo zastępczy serwer w telefonie;
+moduły net i host). Każdy tablet stuka tylko w swojej kolejce.
+
+Strony: my_side to strona wybrana przez gracza (w trybie 2 - przez pierwszego gracza); w grach
+z FLIP jego pionki są na dole planszy. Zaczyna strona FIRST, a gdy gra jej nie narzuca -
+ten, kto wybierał. Napisy: imię gracza z tabletu, "Komputer" albo imię z drugiego tabletu
+i symbol strony (status.SIGN); dwóch graczy na jednym tablecie - sam symbol.
 """
 from kivy.app import App
 from kivy.clock import Clock
-from kivy.properties import (BooleanProperty, NumericProperty, ObjectProperty,
-                             StringProperty)
-from kivy.uix.anchorlayout import AnchorLayout
+from kivy.properties import BooleanProperty, NumericProperty, StringProperty
 from kivy.uix.widget import Widget
+
+from dzieci.games.status import SIGN
 
 AI_DELAY = 0.8          # s - komputer "myśli", żeby dziecko zobaczyło swój ruch
 END_DELAY = 0.7         # s - okno końca gry po chwili, żeby było widać ostatni ruch
 GAMES = {}              # nazwa gry -> widżet planszy (dla komunikatów z sieci)
 NETWORK = 0
-LINKS = ("ha", "direct")
-
-
-class DotStatus(AnchorLayout):
-    board = ObjectProperty(None, allownone=True)
-    turn_text = StringProperty("")
-    color_text = StringProperty("")
-    show_color = BooleanProperty(False)
-    dot = NumericProperty(-1)
-
-    def on_board(self, *_):
-        if self.board:
-            self.board.bind(status=self._sync, players=self._sync, my_side=self._sync,
-                            dot=self._sync)
-            self._sync()
-
-    def _sync(self, *_):
-        if self.board:
-            self.turn_text = self.board.status
-            self.color_text = self.board.network_color_text
-            self.show_color = self.board.players == NETWORK and self.board.DOT
-            self.dot = self.board.dot
 
 
 class BoardWidget(Widget):
     """Plansza SIZE x SIZE pól; status - napis pod planszą (czyj ruch, kto wygrał)."""
     SIZE = 8
     GAME = ""                           # nazwa gry w komunikatach sieciowych
-    SINGLE_PLAYER_MODE = 1              # tryb z komputerem; gry bez AI nadpisują na 2
-    SIDE_NAMES = ("białe", "czarne")
+    SINGLE_PLAYER_MODE = 1              # tryb po zakończeniu gry sieciowej
+    MARKS = None                        # symbole stron w napisie, patrz status.py
+    CHOICES = None                      # podpisy stron do wyboru, np. ("Białe", "Czarne")
+    CHOICE_TITLE = "Wybierz kolor"
+    FIRST = None                        # strona, która zawsze zaczyna (None - wybierający)
+    FLIP = False                        # strona gracza na dole planszy
     status = StringProperty("")
     players = NumericProperty(2)        # 1 - z komputerem, 2 - dwóch graczy, 0 - przez sieć
-    link = StringProperty("ha")         # gra sieciowa: "ha" albo "direct" (bez HA)
-    my_side = NumericProperty(0)        # gra sieciowa: którą stroną gra ten tablet
-    net_ready = BooleanProperty(False)  # gra sieciowa: drugi tablet przyjął zaproszenie
-    peer = StringProperty("")           # gra sieciowa: nazwa tabletu przeciwnika
-    DOT = False                         # kolor strony jako kółko obok napisu (szachy, warcaby)
-    dot = NumericProperty(-1)           # strona do kółka przy napisie, -1 - bez kółka
-    _dot_next = -1
+    my_side = NumericProperty(0)        # strona gracza tego tabletu
+    net_ready = BooleanProperty(False)  # gra sieciowa: partia trwa
+    peer = StringProperty("")           # gra sieciowa: imię przeciwnika
 
     def __init__(self, **kwargs):
         self._ai_event = None
         self._joining = False
-        self._used = None               # połączenie bieżącej partii sieciowej
+        self.first_side = 0             # strona wybierającego (zaczyna, gdy FIRST to None)
         super().__init__(**kwargs)
         if self.GAME:
             GAMES[self.GAME] = self
@@ -83,8 +64,14 @@ class BoardWidget(Widget):
     def cell(self) -> float:
         return self.side / self.SIZE
 
+    @property
+    def flipped(self) -> bool:
+        return self.FLIP and self.my_side == 1
+
     def cell_pos(self, row: int, col: int):
-        """Lewy dolny róg pola; wiersz 0 jest na górze planszy."""
+        """Lewy dolny róg pola; wiersz 0 jest na górze planszy (odwróconej - na dole)."""
+        if self.flipped:
+            row, col = self.SIZE - 1 - row, self.SIZE - 1 - col
         x0, y0 = self.origin
         return x0 + col * self.cell, y0 + (self.SIZE - 1 - row) * self.cell
 
@@ -100,7 +87,7 @@ class BoardWidget(Widget):
         col = int((x - x0) // self.cell)
         row = self.SIZE - 1 - int((y - y0) // self.cell)
         if 0 <= row < self.SIZE and 0 <= col < self.SIZE:
-            return row, col
+            return (self.SIZE - 1 - row, self.SIZE - 1 - col) if self.flipped else (row, col)
         return None
 
     # --- dotyk: tylko stuknięcia ------------------------------------------------------------
@@ -117,29 +104,41 @@ class BoardWidget(Widget):
         if self._joining:
             return
         self.leave_network()
+        self.my_side = self.first_side = 0
         self.new_game()
-        if self.players == NETWORK:
-            self.invite()
 
-    def set_mode(self, players: int, link: str = "ha", side: int = 0):
-        """Przycisk trybu: komputer, dwóch graczy, sieć przez HA albo bezpośrednio."""
-        if players == self.players and (players != NETWORK or
-                                        (link == self.link and side == self.my_side)):
-            return
+    def _set_players(self, players):
         self._joining = True
-        self.link, self.players = link, players
+        self.players = players
         self._joining = False
+
+    def set_mode(self, players: int, side: int = 0):
+        """Gra na tym tablecie: z komputerem (1) albo dwóch graczy (2); side - wybrana strona."""
         self.leave_network()
+        self._set_players(players)
+        self.my_side = self.first_side = side
         self.new_game()
-        if players == NETWORK:
-            self.invite(side)
+
+    def start_network(self, side: int, first: bool, peer: str):
+        """Serwer połączył dwóch graczy: side - strona tego tabletu, first - ten tablet
+        zgłosił się pierwszy (wybierał stronę), peer - imię przeciwnika."""
+        self._set_players(NETWORK)
+        self.my_side = side
+        self.first_side = side if first else 1 - side
+        self.peer, self.net_ready = peer, True
+        self.new_game()
 
     def restart(self):
-        """Przycisk "Nowa gra": w grze sieciowej nowe zaproszenie."""
-        self.leave_network()
-        self.new_game()
-        if self.players == NETWORK:
-            self.invite(self.my_side)
+        """Przycisk "Nowa gra": w grze sieciowej nowe zgłoszenie do serwera."""
+        app = App.get_running_app()
+        if self.players == NETWORK and hasattr(app, "request_game"):
+            app.request_game(self)
+        else:
+            self.new_game()
+
+    @property
+    def starter(self) -> int:
+        return self.first_side if self.FIRST is None else self.FIRST
 
     def human_turn(self) -> bool:
         if self.players == NETWORK:
@@ -147,20 +146,11 @@ class BoardWidget(Widget):
         return self.players == 2 or not self.computer_turn()
 
     def computer_turn(self) -> bool:
-        return self.players == 1 and self.current_side() == 1
+        return self.players == 1 and self.current_side() != self.my_side
 
     @property
     def show_hints(self) -> bool:
-        if self.players == 1:
-            return self.human_turn()
-        return (self.players == NETWORK and self.net_ready
-                and self.current_side() == self.my_side)
-
-    @property
-    def network_color_text(self) -> str:
-        if self.players == NETWORK and self.DOT:
-            return f"Kolor Twoich pionków: {self.SIDE_NAMES[self.my_side]}"
-        return ""
+        return self.players != 2 and self.human_turn()
 
     def schedule_ai(self):
         """Wołane na początku każdej tury: w grze z komputerem jego ruch po AI_DELAY s."""
@@ -170,98 +160,59 @@ class BoardWidget(Widget):
         if self.computer_turn() and not self.finished:
             self._ai_event = Clock.schedule_once(lambda _dt: self.ai_move(), AI_DELAY)
 
-    def _color(self, side: int) -> str:
-        """Kolor strony w napisie: słowo w nawiasie albo (gry z DOT) kółko obok napisu."""
-        if self.DOT:
-            self._dot_next = side
-            return ""
-        return f" ({self.SIDE_NAMES[side]})"
+    # --- napisy -----------------------------------------------------------------------------
+    @staticmethod
+    def user_name() -> str:
+        return getattr(App.get_running_app(), "player_name", "") or "Gracz"
 
-    def on_status(self, *_):
-        """Kółko koloru tylko przy napisach o kolejce i zwycięzcy (turn_text, winner_text)."""
-        self.dot, self._dot_next = self._dot_next, -1
+    def side_name(self, side: int) -> str:
+        """Imię gracza danej strony (gra z komputerem i przez sieć)."""
+        if side == self.my_side:
+            return self.user_name()
+        return "Komputer" if self.players == 1 else (self.peer or "Przeciwnik")
+
+    def who(self, side: int) -> str:
+        """Gracz w napisie: imię i symbol w nawiasie, a we dwóch na tablecie sam symbol."""
+        sign = SIGN[side] if self.MARKS else ""
+        if self.players == 2:
+            return sign or f"Gracz {side + 1}"
+        name = self.side_name(side)
+        return f"{name} ({sign})" if sign else name
 
     def turn_text(self, side: int) -> str:
-        """Napis o kolejce dla danej strony, zależnie od trybu gry."""
-        if self.players == NETWORK:
-            if not self.net_ready:
-                return "Oczekiwanie na gracza"
-            self._color(side)
-            return ("Czekam na Twój ruch" if side == self.my_side
-                    else "Czekam na ruch przeciwnika")
-        color = self._color(side)
-        if self.players == 1:
-            return f"Twój ruch{color}" if side == 0 else f"Ruch komputera{color}"
-        return f"Ruch: Gracz {side + 1}{color}"
+        return f"Ruch: {self.who(side)}"
 
     def winner_text(self, side: int) -> str:
-        if self.players == NETWORK:
-            return "Wygrywasz! Brawo!" if side == self.my_side else f"Wygrywa {self.peer}"
-        if self.players == 1:
-            return "Wygrywasz! Brawo!" if side == 0 else "Wygrywa komputer"
-        return f"Wygrywa Gracz {side + 1}{self._color(side)}"
+        bravo = "Brawo! " if self.players != 2 and side == self.my_side else ""
+        return f"{bravo}Wygrywa {self.who(side)}"
+
     def game_over(self, winner):
         """Koniec partii: po chwili okno z wynikiem (moduł endgame); winner - strona
         zwycięzcy albo None przy remisie."""
         from dzieci.games import endgame
         Clock.schedule_once(lambda _dt: endgame.show(self, winner), END_DELAY)
+
     # --- gra przez sieć -------------------------------------------------------------------
-    def net(self):
-        """Połączenie bieżącego trybu: przez HA (app.net) albo bezpośrednie (app.direct)."""
-        app = App.get_running_app()
-        return getattr(app, "direct" if self.link == "direct" else "net", None)
-
-    def invite(self, side: int = 0):
-        net = self.net()
-        self.my_side, self.net_ready, self.peer = side, False, ""
-        if net is None:
-            self.status = "Gra przez sieć wymaga połączenia z Home Assistant"
-            return
-        self._used = net
-        net.invite(self.GAME, side=side)
-        self.refresh_status()
-
-    def join(self, peer: str, link: str = "ha", side: int = 1):
-        """Ten tablet przyjął zaproszenie: gra stroną przeciwną do zapraszającego."""
-        self._joining = True
-        self.link = link
-        self.players = NETWORK
-        self._joining = False
-        self.new_game()
-        self._used = self.net()
-        self.my_side, self.peer, self.net_ready = side, peer, True
-        self.refresh_status()
-        self.redraw()
-
-    def accepted(self, peer: str):
-        """Drugi tablet przyjął moje zaproszenie."""
-        self.peer, self.net_ready = peer, True
-        self.refresh_status()
-        self.redraw()
+    @staticmethod
+    def net():
+        return getattr(App.get_running_app(), "net", None)
 
     def leave_network(self):
-        net = self._used or self.net()
-        if net is not None and net.session and getattr(net, "game", self.GAME) == self.GAME:
-            net.leave(self.GAME)
-        self._used = None
+        net = self.net()
+        if net is not None and net.session and net.game == self.GAME:
+            net.leave()
         self.net_ready, self.peer = False, ""
 
     def return_to_local_mode(self, status: str = ""):
-        self.leave_network()
-        self.set_mode(self.SINGLE_PLAYER_MODE)
+        self.set_mode(self.SINGLE_PLAYER_MODE, self.my_side if self.CHOICES else 0)
         if status:
             self.status = status
 
-    def peer_left(self, text: str):
-        self.net_ready = False
-        self.status = text
-
     def send(self, move):
         """Ruch tego tabletu w grze sieciowej idzie do drugiego tabletu."""
-        if self.players == NETWORK:
-            net = self._used or self.net()
-            if net is not None:
-                net.send_move(self.GAME, move)
+        net = self.net()
+        if self.players == NETWORK and net is not None:
+            net.send_move(self.GAME, move)
 
     # --- do nadpisania ----------------------------------------------------------------
     finished = False

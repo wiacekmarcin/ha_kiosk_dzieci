@@ -2,6 +2,7 @@
 #:import paint dzieci.games.paint
 #:import mastermind dzieci.games.mastermind
 #:import host dzieci.games.host
+#:import status dzieci.games.status
 
 # Ekrany gier - wspólne dla Kiosku dzieci i HA Intercom. Aplikacja wstawia je do swojego
 # ScreenManagera (GamesScreen, TicTacToeScreen, CheckersScreen, ChessScreen, DiceScreen,
@@ -47,16 +48,17 @@
         size_hint_y: None
         height: 64
 
-# Przycisk z napisem w pasku gry (Nowa gra, Wyczyść, Rzuć)
+# Przycisk z napisem w pasku gry (Nowa gra, Wyczyść, Rzuć); active - włączona opcja
 <BarButton@ButtonBehavior+Label>:
+    active: False
     size_hint: None, None
     size: 200, 64
     font_size: "24sp"
     bold: True
-    color: GRY_TEXT
+    color: (0.10, 0.10, 0.12, 1) if self.active else GRY_TEXT
     canvas.before:
         Color:
-            rgba: GRY_TILE_DOWN if self.state == "down" else GRY_TILE
+            rgba: GRY_WARM if self.active else (GRY_TILE_DOWN if self.state == "down" else GRY_TILE)
         RoundedRectangle:
             pos: self.pos
             size: self.size
@@ -101,17 +103,14 @@
         text_size: self.size
         shorten: True
 
-# Wybór trybu: 1 gracz (z komputerem), 2 graczy (jeden tablet), sieć przez Home Assistant
-# (link "ha") albo bezpośrednio między tabletami, bez HA (link "direct", ikona globusa)
+# Wybór trybu: 1 gracz (z komputerem), 2 graczy (jeden tablet), sieć (drugi tablet)
 <ModeButton@ButtonBehavior+AnchorLayout>:
     game: None
     players: 1
-    link: "ha"
-    active: False       # ustawiane przy użyciu: active: <gra>.players == <tryb> ...
-    choose_side: False
+    active: False       # ustawiane przy użyciu: active: <gra>.players == <tryb>
     size_hint: None, None
     size: 80, 64
-    on_release: if self.game: app.activate_game_mode(self.game, self.players, self.link, self.choose_side)
+    on_release: if self.game: app.activate_game_mode(self.game, self.players)
     canvas.before:
         Color:
             rgba: GRY_WARM if self.active else GRY_TILE
@@ -120,59 +119,16 @@
             size: self.size
             radius: [32]
     Label:
-        text: chr(0xF059F if root.link == "direct" else MODE_GLYPH[root.players])
+        text: chr(MODE_GLYPH[root.players])
         font_name: icons.FONT_NAME
         font_size: "40sp"
         color: (0.10, 0.10, 0.12, 1) if root.active else GRY_TEXT
 
-# Napis pod planszą z kółkiem koloru strony zamiast słowa "białe"/"czarne" (szachy, warcaby):
-# białe albo czarne kółko z delikatną białą obwódką; board.dot - strona (-1 bez kółka)
-<DotStatus>:
+# Napis pod planszą z symbolami stron (kropka, krzyżyk, kreska...) - status.StatusLine
+<StatusLine>:
     size_hint_y: None
-    height: 108 if root.show_color else 70
-    BoxLayout:
-        orientation: "vertical"
-        size_hint: None, None
-        width: max(turn.width, side.width)
-        height: turn.height + side.height
-        BoxLayout:
-            id: turn
-            size_hint: None, None
-            width: lbl.width + dot.width + self.spacing
-            height: 70
-            spacing: 14
-            Label:
-                id: lbl
-                text: root.turn_text
-                font_size: "32sp"
-                bold: True
-                color: GRY_TEXT
-                size_hint_x: None
-                width: self.texture_size[0]
-            Widget:
-                id: dot
-                size_hint_x: None
-                width: 40 if root.dot >= 0 else 0
-                opacity: 1 if root.dot >= 0 else 0
-                canvas:
-                    Color:
-                        rgba: 1, 1, 1, 0.9
-                    Ellipse:
-                        pos: self.center_x - 19, self.center_y - 19
-                        size: 38, 38
-                    Color:
-                        rgba: (0.97, 0.96, 0.92, 1) if root.dot == 0 else (0.12, 0.12, 0.14, 1)
-                    Ellipse:
-                        pos: self.center_x - 16, self.center_y - 16
-                        size: 32, 32
-        Label:
-            id: side
-            text: root.color_text
-            font_size: "24sp"
-            bold: True
-            color: GRY_TEXT
-            size_hint: None, None
-            size: self.texture_size[0], 38 if root.show_color else 0
+    height: 70
+
 # Napis pod planszą: czyj ruch, kto wygrał
 <GameStatus@Label>:
     font_size: "32sp"
@@ -320,24 +276,23 @@
             title: "Kółko i krzyżyk"
             ModeButton:
                 game: ttt
+                players: 1
+                active: ttt.players == 1
+            ModeButton:
+                game: ttt
                 players: 2
                 active: ttt.players == 2
             ModeButton:
                 game: ttt
                 players: 0
-                active: ttt.players == 0 and ttt.link == "ha"
-            ModeButton:
-                game: ttt
-                players: 0
-                link: "direct"
-                active: ttt.players == 0 and ttt.link == "direct"
+                active: ttt.players == 0
             BarButton:
                 text: "Nowa gra"
                 on_release: ttt.restart()
         TicTacToe:
             id: ttt
-        GameStatus:
-            text: ttt.status
+        StatusLine:
+            board: ttt
 
 <CheckersScreen@Screen>:
     name: "checkers"
@@ -356,20 +311,13 @@
             ModeButton:
                 game: checkers
                 players: 0
-                choose_side: True
-                active: checkers.players == 0 and checkers.link == "ha"
-            ModeButton:
-                game: checkers
-                players: 0
-                link: "direct"
-                choose_side: True
-                active: checkers.players == 0 and checkers.link == "direct"
+                active: checkers.players == 0
             BarButton:
                 text: "Nowa gra"
                 on_release: checkers.restart()
         Checkers:
             id: checkers
-        DotStatus:
+        StatusLine:
             board: checkers
 
 <ChessScreen@Screen>:
@@ -389,20 +337,13 @@
             ModeButton:
                 game: chess
                 players: 0
-                choose_side: True
-                active: chess.players == 0 and chess.link == "ha"
-            ModeButton:
-                game: chess
-                players: 0
-                link: "direct"
-                choose_side: True
-                active: chess.players == 0 and chess.link == "direct"
+                active: chess.players == 0
             BarButton:
                 text: "Nowa gra"
                 on_release: chess.restart()
         Chess:
             id: chess
-        DotStatus:
+        StatusLine:
             board: chess
 
 <DiceScreen@Screen>:
@@ -512,24 +453,17 @@
             ModeButton:
                 game: dots
                 players: 0
-                active: dots.players == 0 and dots.link == "ha"
-            ModeButton:
-                game: dots
-                players: 0
-                link: "direct"
-                active: dots.players == 0 and dots.link == "direct"
+                active: dots.players == 0
             BarButton:
                 text: "Nowa gra"
                 on_release: dots.restart()
         Dots:
             id: dots
-        GameStatus:
-            text: dots.status
+        StatusLine:
+            board: dots
 
-# Statki - tylko przez sieć: wejście na ekran wysyła zaproszenie
 <ShipsScreen@Screen>:
     name: "ships"
-    on_enter: ships.enter_later()
     BoxLayout:
         orientation: "vertical"
         GameBar:
@@ -541,12 +475,7 @@
             ModeButton:
                 game: ships
                 players: 0
-                active: ships.players == 0 and ships.link == "ha"
-            ModeButton:
-                game: ships
-                players: 0
-                link: "direct"
-                active: ships.players == 0 and ships.link == "direct"
+                active: ships.players == 0
             BarButton:
                 text: "Losuj flotę"
                 size: 160, 64
@@ -602,12 +531,7 @@
             ModeButton:
                 game: pdots
                 players: 0
-                active: pdots.players == 0 and pdots.link == "ha"
-            ModeButton:
-                game: pdots
-                players: 0
-                link: "direct"
-                active: pdots.players == 0 and pdots.link == "direct"
+                active: pdots.players == 0
             BarButton:
                 text: "Zakończ"
                 size: 150, 64
@@ -618,8 +542,8 @@
                 on_release: pdots.restart()
         PolishDots:
             id: pdots
-        GameStatus:
-            text: pdots.status
+        StatusLine:
+            board: pdots
 
 # Material Design Icons: rotate-right, arrow-collapse-down, chevron-left/right/up/down
 <TetrisScreen@Screen>:
@@ -727,20 +651,15 @@
             ModeButton:
                 game: football
                 players: 0
-                active: football.players == 0 and football.link == "ha"
-            ModeButton:
-                game: football
-                players: 0
-                link: "direct"
-                active: football.players == 0 and football.link == "direct"
+                active: football.players == 0
             BarButton:
                 text: "Nowa gra"
                 size: 170, 64
                 on_release: football.restart()
         Football:
             id: football
-        GameStatus:
-            text: football.status
+        StatusLine:
+            board: football
 
 # --- gry logiczne (Czwórki, Reversi, Memory, Sudoku, Przesuwanka, Zgadnij kolory, Labirynt) ---
 <Connect4Screen@Screen>:
@@ -760,19 +679,14 @@
             ModeButton:
                 game: c4
                 players: 0
-                active: c4.players == 0 and c4.link == "ha"
-            ModeButton:
-                game: c4
-                players: 0
-                link: "direct"
-                active: c4.players == 0 and c4.link == "direct"
+                active: c4.players == 0
             BarButton:
                 text: "Nowa gra"
                 on_release: c4.restart()
         Connect4:
             id: c4
-        GameStatus:
-            text: c4.status
+        StatusLine:
+            board: c4
 
 <ReversiScreen@Screen>:
     name: "reversi"
@@ -791,20 +705,15 @@
             ModeButton:
                 game: rev
                 players: 0
-                active: rev.players == 0 and rev.link == "ha"
-            ModeButton:
-                game: rev
-                players: 0
-                link: "direct"
-                active: rev.players == 0 and rev.link == "direct"
+                active: rev.players == 0
             BarButton:
                 text: "Nowa gra"
                 on_release: rev.restart()
         Reversi:
             id: rev
-        GameStatus:
-            text: rev.status
-            font_size: "28sp"
+        StatusLine:
+            board: rev
+            font_px: "28sp"
 
 <MemoryScreen@Screen>:
     name: "memory"
@@ -831,8 +740,8 @@
         Memory:
             id: mem
             players: 1
-        GameStatus:
-            text: mem.status
+        StatusLine:
+            board: mem
 
 <SudokuScreen@Screen>:
     name: "sudoku"
@@ -919,12 +828,12 @@
             ModeButton:
                 game: mmind
                 players: 0
-                active: mmind.players == 0 and mmind.link == "ha"
-            ModeButton:
-                game: mmind
-                players: 0
-                link: "direct"
-                active: mmind.players == 0 and mmind.link == "direct"
+                active: mmind.players == 0
+            BarButton:
+                text: "Łatwy"
+                size: 130, 64
+                active: mmind.easy
+                on_release: mmind.easy = not mmind.easy
             BarButton:
                 text: "Nowa gra"
                 on_release: mmind.restart()

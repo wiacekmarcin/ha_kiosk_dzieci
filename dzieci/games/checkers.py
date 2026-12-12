@@ -1,4 +1,4 @@
-"""Warcaby na planszy 8x8 dla dwóch graczy (białe zaczynają, Gracz 1 gra białymi od dołu).
+"""Warcaby na planszy 8x8 (białe zaczynają). Gracz wybiera kolor - jego pionki są na dole.
 
 Zasady (warcaby klasyczne, jak w polskich, na mniejszej planszy):
 - pionek idzie o jedno pole po skosie do przodu, bije do przodu i do tyłu,
@@ -9,8 +9,7 @@ Zasady (warcaby klasyczne, jak w polskich, na mniejszej planszy):
 - przegrywa gracz bez pionków albo bez możliwego ruchu.
 Uproszczenie dla dzieci: nie trzeba wybierać bicia z największą liczbą zbitych pionków.
 
-Gra z komputerem (1 gracz): dziecko gra białymi, komputer czarnymi na poziomie łatwym -
-wybiera losowy dozwolony ruch, chętniej taki, po którym jego pionek zostaje damką.
+Gra z komputerem (1 gracz), poziom łatwy: komputer wybiera losowy dozwolony ruch, chętniej taki, po którym jego pionek zostaje damką.
 Gra przez sieć: ruch wysyłany jako lista pól drogi pionka [r0, c0, r1, c1, ...].
 """
 import random
@@ -134,7 +133,10 @@ def apply(board, move):
 class Checkers(BoardWidget):
     SIZE = N
     GAME = "checkers"
-    DOT = True                  # kolor strony jako kółko obok napisu
+    MARKS = (("disc", PIECE[0]), ("disc", PIECE[1]))
+    CHOICES = ("Białe", "Czarne")
+    FIRST = 0
+    FLIP = True
 
     def __init__(self, **kwargs):
         self.board = initial()

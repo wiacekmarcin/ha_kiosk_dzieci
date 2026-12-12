@@ -1,15 +1,19 @@
-"""Kółko i krzyżyk: Gracz 1 stawia krzyżyki, Gracz 2 kółka. Trzy znaki w wierszu,
-kolumnie albo po skosie wygrywają; pełna plansza bez trójki to remis. Po końcu partii
-nowa gra zaczyna się sama po RESTART_SECONDS.
+"""Kółko i krzyżyk: pierwszy gracz wybiera znak i zaczyna. Trzy znaki w wierszu, kolumnie
+albo po skosie wygrywają; pełna plansza bez trójki to remis. Po końcu partii na jednym
+tablecie nowa gra zaczyna się sama po RESTART_SECONDS.
 
-Tryby: dwóch graczy na jednym tablecie albo gra przez sieć z innym tabletem (krzyżykami
-gra tablet, który zaprosił). Ruch w sieci to numer pola 0-8."""
+Tryby: z komputerem, dwóch graczy na jednym tablecie albo gra przez sieć z innym tabletem.
+Ruch w sieci to numer pola 0-8. Komputer (poziom łatwy) wygrywa, gdy może, a trójkę
+przeciwnika zwykle - ale nie zawsze - blokuje."""
+import random
+
 from kivy.clock import Clock
 from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 
-from dzieci.games.board import BoardWidget
+from dzieci.games.board import NETWORK, BoardWidget
 
 RESTART_SECONDS = 3
+BLOCK_CHANCE = 0.75
 LINES = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
 BOARD = (0.98, 0.97, 0.93, 1)
 GRID = (0.30, 0.34, 0.48, 1)
@@ -30,8 +34,9 @@ def winner(cells):
 class TicTacToe(BoardWidget):
     SIZE = 3
     GAME = "tictactoe"
-    SINGLE_PLAYER_MODE = 2
-    SIDE_NAMES = ("krzyżyk", "kółko")
+    MARKS = (("x", X_COLOR), ("o", O_COLOR))
+    CHOICES = ("Krzyżyk", "Kółko")
+    CHOICE_TITLE = "Wybierz swój znak"
 
     def __init__(self, **kwargs):
         self.cells = [None] * 9
@@ -47,11 +52,12 @@ class TicTacToe(BoardWidget):
             self._restart.cancel()
             self._restart = None
         self.cells = [None] * 9
-        self.player = 0
+        self.player = self.starter
         self.win_line = None
         self.finished = False
         self.refresh_status()
         self.redraw()
+        self.schedule_ai()
 
     def current_side(self):
         return self.player
@@ -86,15 +92,29 @@ class TicTacToe(BoardWidget):
         else:
             self.player = 1 - self.player
             self.refresh_status()
+            self.schedule_ai()
         self.redraw()
 
     def _finish(self):
         self.finished = True
-        # nowa partia sama, także w grze sieciowej (obie strony liczą ten sam czas)
-        self._restart = Clock.schedule_once(self.new_game, RESTART_SECONDS)
+        if self.players != NETWORK:     # w sieci następna partia to nowe zgłoszenie
+            self._restart = Clock.schedule_once(self.new_game, RESTART_SECONDS)
 
-    def computer_turn(self):
-        return False                    # w kółko i krzyżyk bez gry z komputerem
+    def ai_move(self):
+        if self.finished or not self.computer_turn():
+            return
+        free = [i for i in range(9) if self.cells[i] is None]
+
+        def wins(side):
+            out = []
+            for i in free:
+                self.cells[i] = side
+                if winner(self.cells)[0] is not None:
+                    out.append(i)
+                self.cells[i] = None
+            return out
+        block = wins(1 - self.player) if random.random() < BLOCK_CHANCE else []
+        self._place(random.choice(wins(self.player) or block or free))
 
     def redraw(self):
         c = self.cell

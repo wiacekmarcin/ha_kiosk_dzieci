@@ -12,6 +12,7 @@ from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.properties import BooleanProperty
 
 from dzieci.games.board import BoardWidget
+from dzieci.games.status import SIGN
 from dzieci.games.textures import draw_text
 
 PICTURES = ["pies", "kot", "mysz", "chomik", "krolik", "lis", "mis", "panda", "koala",
@@ -28,6 +29,7 @@ PLAYER_COLORS = ((0.90, 0.30, 0.25, 1), (0.25, 0.50, 0.90, 1))
 class Memory(BoardWidget):
     SIZE = 4
     GAME = "memory"
+    MARKS = (("disc", PLAYER_COLORS[0]), ("disc", PLAYER_COLORS[1]))
     SINGLE_PLAYER_MODE = 1
     big = BooleanProperty(False)        # 6x6 zamiast 4x4
 
@@ -77,10 +79,12 @@ class Memory(BoardWidget):
             return
         pairs = len(self.cards) // 2
         if self.players == 2:
-            self.status = (f"Ruch: Gracz {self.player + 1}    "
-                           f"Gracz 1: {self.scores[0]}   Gracz 2: {self.scores[1]}")
+            self.status = f"{self.turn_text(self.player)}     {self.score_text()}"
         else:
             self.status = f"Ruchy: {self.moves}    Pary: {len(self.found) // 2} z {pairs}"
+
+    def score_text(self):
+        return f"{SIGN[0]} {self.scores[0]} : {self.scores[1]} {SIGN[1]}"
 
     def tap(self, row, col):
         i = row * self.SIZE + col
@@ -120,11 +124,11 @@ class Memory(BoardWidget):
             return
         s0, s1 = self.scores
         if s0 == s1:
-            self.status = f"Remis!   {s0} : {s1}"
+            self.status = f"Remis!     {self.score_text()}"
             self.game_over(None)
         else:
             winner = 0 if s0 > s1 else 1
-            self.status = f"Wygrywa Gracz {winner + 1}   {s0} : {s1}"
+            self.status = f"{self.winner_text(winner)}     {self.score_text()}"
             self.game_over(winner)
 
     def redraw(self):

@@ -2,7 +2,7 @@
 title = Kiosk dzieci
 package.name = hakioskdzieci
 package.domain = pl.mieszkanie
-version = 0.44
+version = 0.49
 source.dir = .
 source.include_exts = py,png,kv,ttf,json,ogg,mp3
 source.exclude_dirs = tools, bin, .buildozer, __pycache__, .venv, venv
@@ -16,7 +16,7 @@ android.permissions = INTERNET, ACCESS_NETWORK_STATE, RECORD_AUDIO, WAKE_LOCK, A
 # tryb kiosku jako właściciel urządzenia (dzieci/kiosklock.py): odbiornik administratora
 # urządzenia. Szablon manifestu python-for-android nie ma miejsca na <receiver>, więc
 # element wchodzi przez wpis uses-library (dwie opcjonalne biblioteki "kiosk.*" na brzegach).
-android.add_src = android_src
+android.add_src = android_src, kiosk/java
 android.add_resources = android_res/device_admin.xml:xml/device_admin.xml
 android.uses_library = kiosk.admin.start" android:required="false" /><receiver android:name="pl.mieszkanie.hakioskdzieci.AdminReceiver" android:permission="android.permission.BIND_DEVICE_ADMIN" android:exported="true"><meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" /><intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /></intent-filter></receiver><uses-library android:required="false" android:name="kiosk.admin.end
 android.api = 33

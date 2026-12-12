@@ -57,7 +57,6 @@ from dzieci.speech import ClockSpeech  # noqa: E402
 from dzieci.display import Display  # noqa: E402
 from dzieci.games import chess, checkers, dice, dots, football, paint, pdots, ships, snake, tetris, tictactoe  # noqa: E402,F401 - klasy gier dla gry.kv
 from dzieci.games import connect4, mastermind, maze, memory, reversi, slide, sudoku  # noqa: E402,F401 - gry logiczne
-from dzieci.games.board import DotStatus  # noqa: E402,F401 - widżet statusu dla gry.kv
 from dzieci.games.host import GamesHost  # noqa: E402
 from dzieci.music import MusicPlayer  # noqa: E402
 from dzieci import coloring  # noqa: E402,F401 - klasy kolorowanek dla kolorowanki.kv
@@ -66,6 +65,7 @@ from dzieci import kiosklock  # noqa: E402
 from kivy.uix.screenmanager import NoTransition  # noqa: E402
 from kiosk import device, icons, voice  # noqa: E402
 from kiosk.widgets.voice_dialog import VoiceDialog  # noqa: E402
+from kiosk.screencast import CastScreen  # noqa: E402,F401 - odbiór obrazu z telefonu (ekran.kv)
 
 HERE = Path(__file__).resolve().parent
 KV_DIR = HERE / "kiosk" / "kv"
@@ -99,6 +99,9 @@ def load_settings() -> dict:
     return settings
 
 
+NICKS = {"Antoni": "Antek"}              # imię w grach, gdy inne niż pod zegarami
+
+
 class DzieciApp(GamesHost, App):
     title = "HA Kiosk dzieci"
     section = StringProperty("home")     # podświetlenie w menu (widgets.kv z kiosku)
@@ -119,7 +122,7 @@ class DzieciApp(GamesHost, App):
         self.app_version = device.app_version()
         self._update_battery(0)
         Clock.schedule_interval(self._update_battery, 60)
-        for name in ("widgets.kv", "settings.kv", "voice_dialog.kv"):
+        for name in ("widgets.kv", "settings.kv", "voice_dialog.kv", "cast.kv"):
             Builder.load_file(str(KV_DIR / name))
         self.voice = None
         self.voice_recorder = voice.Recorder()
@@ -141,10 +144,9 @@ class DzieciApp(GamesHost, App):
             self.voice = voice.VoiceLink(settings, self.tablet_name, voice.cache_dir(),
                                          self._on_message)
             self.voice.start()
-            # gra przez sieć z innymi tabletami (przez HA)
-            self.setup_games(settings, self.tablet_name)
-        else:
-            self.setup_games({}, self.tablet_name)
+        # gry: imię dziecka w napisach, gra przez sieć przez Kiosk Center (albo serwer w telefonie)
+        self.setup_games(self.voice.center if self.voice else None,
+                         settings.get("nick") or NICKS.get(self.child_name, self.child_name))
         self._update_clock(0)
         Clock.schedule_interval(self._update_clock, 1)
         Builder.load_file(str(HERE / "dzieci" / "games" / "gry.kv"))
@@ -247,7 +249,7 @@ class DzieciApp(GamesHost, App):
     def nav(self, target: str):
         """Menu i przyciski: home - ekran startowy, voice - wiadomość głosowa,
         games - siatka gier, inna nazwa - ekran gry (tictactoe, checkers, chess, paint)."""
-        if target == "exit":            # wyjście z aplikacji (okno, 3 razy „Tak”)
+        if target == "exit":            # okno wyjścia (przytrzymanie przycisku domu 10 s)
             kiosklock.ask_exit()
             return
         if target == "screensaver":
@@ -265,11 +267,12 @@ class DzieciApp(GamesHost, App):
             self.section = "home" if screen == "start" else "games"
 
     def _on_message(self, info, path):
-        """Nowa wiadomość od innego tabletu: zapowiedź (gong + głos) i nagranie."""
+        """Nowa wiadomość od innego tabletu albo komunikat: gong i nagranie (bez głosu
+        "Nowa wiadomość głosowa"), jak w kiosku w holu."""
         dur = info.get("duration")
         self.voice_last = (f"od: {info.get('from', '?')}, {info.get('time', '')}"
                            + (f", {dur:.0f} s" if isinstance(dur, (int, float)) else ""))
-        self.voice_player.play([voice.INTRO, path])
+        self.voice_player.play([voice.GONG, path])
 
 
 if __name__ == "__main__":

@@ -4,8 +4,8 @@ zamknąć w linii (poziomo, pionowo albo po skosie) pionki przeciwnika między n
 kropki w swojej kolejce). Kto nie ma ruchu, traci kolejkę; gdy żaden gracz nie ma ruchu,
 wygrywa ten, kto ma więcej pionków.
 
-Tryby: z komputerem, dwóch graczy na jednym tablecie, przez sieć (zapraszający gra
-czarnymi). Ruch w sieci: [numer pola 0-63]; utrata kolejki liczy się sama na obu tabletach.
+Tryby: z komputerem, dwóch graczy na jednym tablecie, przez sieć (kolor wybiera
+pierwszy gracz). Ruch w sieci: [numer pola 0-63]; utrata kolejki liczy się sama na obu tabletach.
 
 Komputer: rogi są najcenniejsze, pola obok rogów najgorsze; z ruchów o tej samej wartości
 wybiera ten, który odwraca więcej pionków, z odrobiną losowości.
@@ -15,6 +15,7 @@ import random
 from kivy.graphics import Color, Ellipse, Line, RoundedRectangle
 
 from dzieci.games.board import BoardWidget
+from dzieci.games.status import SIGN
 
 N = 8
 DIRS = [(dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc]
@@ -77,14 +78,16 @@ def count(grid):
 class Reversi(BoardWidget):
     SIZE = N
     GAME = "reversi"
-    SIDE_NAMES = ("czarne", "białe")
+    MARKS = (("disc", PIECES[0]), ("disc", PIECES[1]))
+    CHOICES = ("Czarne", "Białe")
+    FIRST = 0
 
     def __init__(self, **kwargs):
         self.grid = start_grid()
         self.player = 0
         self.finished = False
         self.last = None
-        self.note = ""                  # np. "Białe nie mają ruchu"
+        self.note = ""                  # np. "Komputer nie ma ruchu"
         super().__init__(**kwargs)
         self.new_game()
 
@@ -104,11 +107,14 @@ class Reversi(BoardWidget):
     def refresh_status(self):
         if self.finished:
             return
-        black, white = count(self.grid)
         text = self.turn_text(self.player)
         if self.note:
             text = f"{self.note}. {text}"
-        self.status = f"{text}   Czarne {black} : {white} Białe"
+        self.status = f"{text}     {self.score_text()}"
+
+    def score_text(self):
+        black, white = count(self.grid)
+        return f"{SIGN[0]} {black} : {white} {SIGN[1]}"
 
     def tap(self, row, col):
         if self.finished or not flips(self.grid, row, col, self.player):
@@ -142,7 +148,7 @@ class Reversi(BoardWidget):
         if legal_moves(self.grid, nxt):
             self.player = nxt
         elif legal_moves(self.grid, self.player):
-            self.note = f"{self.SIDE_NAMES[nxt].capitalize()} nie mają ruchu"
+            self.note = f"{self.who(nxt)} nie ma ruchu"
         else:
             self.finish()
             self.redraw()
@@ -154,13 +160,13 @@ class Reversi(BoardWidget):
     def finish(self):
         self.finished = True
         black, white = count(self.grid)
-        score = f"Czarne {black} : {white} Białe"
+        score = self.score_text()
         if black == white:
             self.status = f"Remis! {score}"
             self.game_over(None)
         else:
             winner = 0 if black > white else 1
-            self.status = f"{self.winner_text(winner)}   {score}"
+            self.status = f"{self.winner_text(winner)}     {score}"
             self.game_over(winner)
 
     def redraw(self):

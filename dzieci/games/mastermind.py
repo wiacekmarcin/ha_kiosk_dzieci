@@ -6,14 +6,16 @@ miejscu, żółta - dobry kolor na złym miejscu. Na odgadnięcie jest 10 prób.
 Tryby:
   1 - kod losuje komputer, dziecko zgaduje;
   2 - jeden tablet: Gracz 1 układa kod (Gracz 2 nie patrzy), potem Gracz 2 zgaduje;
-  sieć - zapraszający tablet układa kod, drugi tablet zgaduje (układający widzi próby).
+  sieć - kto zgłosił się pierwszy, układa kod, drugi zgaduje (układający widzi próby).
+Tryb łatwy (przycisk "Łatwy"): kolory trafione na swoim miejscu wpisują się same
+w następnym rzędzie i nie da się ich zdjąć.
 Ruchy w sieci: [0, k1, k2, k3, k4] - tajny kod, [1, k1, k2, k3, k4] - próba; ocena próby
 liczy się na obu tabletach.
 """
 import random
 
 from kivy.graphics import Color, Ellipse, Line, RoundedRectangle
-from kivy.properties import StringProperty
+from kivy.properties import BooleanProperty, StringProperty
 
 from dzieci.games.board import NETWORK, BoardWidget
 from dzieci.games.textures import draw_text
@@ -37,13 +39,13 @@ def score(guess, secret):
 
 class Mastermind(BoardWidget):
     GAME = "mastermind"
-    SIDE_NAMES = ("układający", "zgadujący")
+    easy = BooleanProperty(False)
     phase = StringProperty("guess")     # "set" - układanie kodu, "guess" - zgadywanie
 
     def __init__(self, **kwargs):
         self.secret = None
         self.guesses = []               # [(próba, na miejscu, złe miejsce)]
-        self.current = []
+        self.current = [None] * PEGS    # kolory bieżącego rzędu
         self.finished = False
         self._rects = []                # pola bieżącego rzędu (do zdejmowania koloru)
         super().__init__(**kwargs)
@@ -67,7 +69,7 @@ class Mastermind(BoardWidget):
 
     # --- partia -----------------------------------------------------------------------------
     def new_game(self, *_):
-        self.guesses, self.current = [], []
+        self.guesses, self.current = [], [None] * PEGS
         self.finished = False
         if self.players == 1:
             self.secret = random.sample(range(len(COLORS)), PEGS)
@@ -83,47 +85,67 @@ class Mastermind(BoardWidget):
             return
         mine = self.players == NETWORK
         if mine and not self.net_ready:
-            self.status = "Oczekiwanie na gracza"
             return
         if self.phase == "set":
             if self.players == 2:
                 text = "Gracz 1: ułóż tajny kod. Gracz 2 nie patrzy!"
             elif self.my_side == self.setter():
-                text = f"Ułóż tajny kod dla gracza {self.peer}".strip()
+                text = f"{self.user_name()}: ułóż tajny kod"
             else:
-                text = "Przeciwnik układa tajny kod"
+                text = f"{self.side_name(self.setter())} układa tajny kod"
         else:
             if self.players == 1:
-                text = "Zgadnij kod komputera"
+                text = f"{self.user_name()}: zgadnij kod komputera"
             elif self.players == 2:
                 text = "Gracz 2: zgadnij kod"
             elif self.my_side == self.guesser():
-                text = "Zgadnij kod przeciwnika"
+                text = f"{self.user_name()}: zgadnij kod"
             else:
-                text = "Przeciwnik zgaduje Twój kod"
+                text = f"{self.side_name(self.guesser())} zgaduje Twój kod"
             if self.guesses:
                 _, exact, near = self.guesses[-1]
                 text += f"   Próba {len(self.guesses)}: {exact} na miejscu, {near} gdzie indziej"
         self.status = text
 
     # --- wprowadzanie -----------------------------------------------------------------------
+    def locked(self) -> set:
+        """Tryb łatwy: miejsca, na których kolor jest już odgadnięty."""
+        if not self.easy or self.phase != "guess" or self.secret is None:
+            return set()
+        return {i for guess, _, _ in self.guesses for i in range(PEGS) if guess[i] == self.secret[i]}
+
+    def fill_locked(self):
+        """Odgadnięte kolory od razu w bieżącym rzędzie (tylko u zgadującego)."""
+        if not self.can_input():
+            return
+        known = {i: self.secret[i] for i in self.locked()}
+        row = [None if c in known.values() else c for c in self.current]
+        self.current = [known.get(i, row[i]) for i in range(PEGS)]
+
+    def on_easy(self, *_):
+        self.fill_locked()
+        self.redraw()
+
     def pick(self, color: int):
-        if self.can_input() and len(self.current) < PEGS and color not in self.current:
-            self.current.append(color)
+        if self.can_input() and None in self.current and color not in self.current:
+            self.current[self.current.index(None)] = color
             self.redraw()
 
     def back(self):
-        if self.can_input() and self.current:
-            self.current.pop()
+        if not self.can_input():
+            return
+        mine = [i for i in range(PEGS) if self.current[i] is not None and i not in self.locked()]
+        if mine:
+            self.current[mine[-1]] = None
             self.redraw()
 
     def submit(self):
         if not self.can_input():
             return
-        if len(self.current) < PEGS:
+        if None in self.current:
             self.status = f"Wybierz {PEGS} różne kolory"
             return
-        code, self.current = self.current, []
+        code, self.current = self.current, [None] * PEGS
         if self.phase == "set":
             self.send([0] + code)
             self.set_secret(code)
@@ -150,6 +172,7 @@ class Mastermind(BoardWidget):
             self.status = f"{self.winner_text(self.setter())}   Kod nie został odgadnięty"
             self.game_over(self.setter())
         else:
+            self.fill_locked()
             self.refresh_status()
         self.redraw()
 
@@ -172,9 +195,10 @@ class Mastermind(BoardWidget):
             return super(BoardWidget, self).on_touch_down(touch)
         if self.can_input():
             for i, (x, y, s) in enumerate(self._rects):
-                if x <= touch.x <= x + s and y <= touch.y <= y + s and i < len(self.current):
-                    self.current.pop(i)
-                    self.redraw()
+                if x <= touch.x <= x + s and y <= touch.y <= y + s:
+                    if i not in self.locked():
+                        self.current[i] = None
+                        self.redraw()
                     break
         return True
 
@@ -208,7 +232,7 @@ class Mastermind(BoardWidget):
                 cx, cy = x0 + rh * (i + 0.5), y + rh / 2
                 if setting and self.can_input():
                     self._rects.append((cx - rh * 0.4, cy - rh * 0.4, rh * 0.8))
-                if pegs is not None and i < len(pegs):
+                if pegs is not None and pegs[i] is not None:
                     self._peg(cx, cy, rh * 0.36, COLORS[pegs[i]])
                 elif pegs is None and self.secret is not None:
                     draw_text("?", cx, cy, rh * 0.6, (0.85, 0.90, 1, 1))
@@ -216,6 +240,7 @@ class Mastermind(BoardWidget):
                     self._peg(cx, cy, rh * 0.2, HOLE)
             # rzędy prób
             current_row = len(self.guesses) + 1 if self.phase == "guess" and not self.finished else None
+            locked = self.locked()
             for k in range(1, rows):
                 y = top - rh * (k + 1)
                 if k == current_row:
@@ -231,8 +256,11 @@ class Mastermind(BoardWidget):
                     cx, cy = x0 + rh * (i + 0.5), y + rh / 2
                     if k == current_row and self.can_input():
                         self._rects.append((cx - rh * 0.4, cy - rh * 0.4, rh * 0.8))
-                    if guess is not None and i < len(guess):
+                    if guess is not None and guess[i] is not None:
                         self._peg(cx, cy, rh * 0.36, COLORS[guess[i]])
+                        if k == current_row and i in locked:
+                            Color(*GREEN)       # wpisany sam - obwódka
+                            Line(circle=(cx, cy, rh * 0.42), width=max(1.5, rh * 0.04))
                     else:
                         self._peg(cx, cy, rh * 0.16, HOLE)
                 fx = x0 + rh * (PEGS + 0.35)

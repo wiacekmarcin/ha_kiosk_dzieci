@@ -2,7 +2,7 @@
 
 Gra z komputerem i przez sieć (z perspektywy tego tabletu): wygrana - "Wygrana!", puchar
 i głos "Zwycięstwo!"; przegrana - "Przegrana", smutna buźka i głos "Porażka"; remis - cisza.
-Dwóch graczy na jednym tablecie: tylko komunikat, który gracz wygrał (bez dźwięku).
+Dwóch graczy na jednym tablecie: tylko symbol gracza, który wygrał (bez dźwięku).
 Przyciski: "Nowa gra" (board.restart) i "Zamknij". Okno zamyka się też samo przy
 przejściu na inny ekran (close_all z GamesHost.leave_network_games).
 Dźwięki i obrazki: koniec/ (tools/make_endgame.py).
@@ -18,10 +18,11 @@ from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
 
+from dzieci.games.status import StatusLine
+
 FILES = Path(__file__).resolve().parent / "koniec"
 TITLES = {"wygrana": "Wygrana!", "przegrana": "Przegrana", "remis": "Remis", "koniec": "Koniec gry"}
 SOUNDS = {"wygrana": "zwyciestwo.wav", "przegrana": "porazka.wav"}
-NETWORK = 0
 _open = []
 
 
@@ -40,8 +41,7 @@ class EndPopup(ModalView):
                              size_hint_y=None, height=120))
         box.add_widget(Label(text=TITLES[kind], font_size="46sp", bold=True,
                              color=(1.0, 0.84, 0.40, 1), size_hint_y=None, height=60))
-        box.add_widget(Label(text=message, font_size="28sp", color=(0.95, 0.95, 0.98, 1),
-                             halign="center", valign="middle", text_size=(600, None)))
+        box.add_widget(StatusLine(marks=board.MARKS, text=message, font_px="28sp"))
         row = BoxLayout(spacing=20, size_hint_y=None, height=84)
         for text, action, color in (("Nowa gra", self.new_game, (0.25, 0.70, 0.25, 1)),
                                     ("Zamknij", self.dismiss, (0.45, 0.45, 0.50, 1))):
@@ -68,11 +68,8 @@ def show(board, winner):
         kind = "remis"
     elif board.players == 2:
         kind = "koniec"
-        if board.DOT:                   # w napisie było kółko koloru - tu słowo
-            message += f" ({board.SIDE_NAMES[winner]})"
     else:
-        mine = board.my_side if board.players == NETWORK else 0
-        kind = "wygrana" if winner == mine else "przegrana"
+        kind = "wygrana" if winner == board.my_side else "przegrana"
     popup = EndPopup(board, kind, message)
     _open.append(popup)
     popup.open()
