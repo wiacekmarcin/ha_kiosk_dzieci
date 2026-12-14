@@ -372,7 +372,9 @@ BoxLayout:
             halign: "center"
             valign: "middle"
         Label:
-            text: app.battery_text
+            # błyskawica (lightning-bolt z Material Design Icons), gdy tablet się ładuje
+            markup: True
+            text: ("[font={}]{}[/font] ".format(icons.FONT_NAME, icons.glyph("lightning-bolt")) if app.battery_charging else "") + app.battery_text
             font_size: "16sp"
             color: WARM
             size_hint_y: None

@@ -18,8 +18,10 @@ set -uo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 ADB=${ADB:-/mnt/c/KreionAI/aae_ai_local_data/misc/android_tools/platform-tools/adb.exe}
 MUSIC_SRC=${MUSIC_SRC:-/mnt/c/KreionAI/aae_ai_local_data/media/audio/muzyka_dzieci}
-# gry instalowane osobno (APK z F-Droid) - pakiety jak w dzieci/kiosklock.py EXTERNAL_APPS
-EXTRA_APKS=${EXTRA_APKS:-/mnt/c/KreionAI/aae_ai_local_data/misc/pixelwheels}
+# gry instalowane osobno (Pixel Wheels, Sonic, Open Surge) - pakiety jak w dzieci/kiosklock.py
+# EXTERNAL_APPS. Sonic ma reklamy: po pierwszej instalacji wyłącz mu na tablecie dostęp do Wi-Fi
+# (Ustawienia - Aplikacje - Sonic 1 - Użycie danych).
+EXTRA_APKS=${EXTRA_APKS:-/mnt/c/KreionAI/aae_ai_local_data/misc/gry_dzieci}
 
 # Tablety dzieci: "adres:port Imię" (Galaxy Tab 3, LineageOS). Pusty adres - tablet pomijany.
 TABLETS=(
@@ -125,7 +127,8 @@ install_one() {
     CUR=$(timeout 20 "$ADB" -s "$DEV" shell dumpsys package "$EPKG" 2>/dev/null \
           | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
     if [ "${CUR:-0}" -lt "$EVER" ] 2>/dev/null; then
-      if timeout 300 "$ADB" -s "$DEV" install -r -g "$(wslpath -w "$EXTRA")" 2>&1 | grep -q Success; then
+      # bez -g: gry nie dostają z góry uprawnień (Sonic prosi o lokalizację do reklam)
+      if timeout 300 "$ADB" -s "$DEV" install -r "$(wslpath -w "$EXTRA")" 2>&1 | grep -q Success; then
         echo "GRA_OK $EPKG $EVER"
       else
         echo "Nie udało się zainstalować gry $EPKG"
@@ -141,7 +144,11 @@ install_one() {
   fi
   if [ "$START" = 1 ]; then
     timeout 20 "$ADB" -s "$DEV" shell am force-stop "$PKG"
-    timeout 30 "$ADB" -s "$DEV" shell am start -n "$PKG/org.kivy.android.PythonActivity" > /dev/null 2>&1
+    # start jak z przycisku Home, bez nazwy aplikacji (-n): tylko wtedy Android uznaje kiosk za
+    # ekran główny. Inaczej pierwszy Home otwiera drugą kopię aplikacji, która wywraca SDL
+    # (NullPointerException w SDLActivity). Kiosk jest ekranem głównym z set-home-activity wyżej.
+    timeout 30 "$ADB" -s "$DEV" shell am start -a android.intent.action.MAIN \
+      -c android.intent.category.HOME > /dev/null 2>&1
   fi
   echo "GOTOWE: $PKG $(timeout 20 "$ADB" -s "$DEV" shell dumpsys package "$PKG" \
     | sed -n 's/.*versionName=//p' | head -1) -> ${CHILD:-$DEV}"

@@ -2,7 +2,7 @@
 title = Kiosk dzieci
 package.name = hakioskdzieci
 package.domain = pl.mieszkanie
-version = 0.51
+version = 0.54
 source.dir = .
 source.include_exts = py,png,kv,ttf,json,ogg,mp3
 source.exclude_dirs = tools, bin, .buildozer, __pycache__, .venv, venv

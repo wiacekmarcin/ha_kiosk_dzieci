@@ -271,6 +271,10 @@ def test_music_controls_layout(app):
           "sterowanie muzyką nie jest wyśrodkowane pod zegarem albo brakuje przycisków głośności")
 
 
+def battery_label(app):
+    return next(w for w in app.root.ids.rail.walk() if getattr(w, "text", "").endswith("%"))
+
+
 class FakeTouch:
     """Dotyk do testu rysowania (pozycja, słownik ud, grab jak w Kivy)."""
     def __init__(self, x, y):
@@ -511,6 +515,10 @@ def logic_game_steps(app, sm):
         lambda: check("com.agateau.tinywheels.android"
                       in __import__("dzieci.kiosklock", fromlist=["EXTERNAL_APPS"]).EXTERNAL_APPS,
                       "wyścigi: gra spoza listy kiosku"),
+        # każda gra z osobnego APK: kafelek w siatce i pakiet na liście kiosku muszą się zgadzać
+        lambda: check({w.package for w in sm.get_screen("games").walk() if getattr(w, "package", "")}
+                      == set(__import__("dzieci.kiosklock", fromlist=["EXTERNAL_APPS"]).EXTERNAL_APPS),
+                      "gry z APK: kafelki nie zgadzają się z EXTERNAL_APPS"),
         # przycisk domu: krótko - ekran startowy, przytrzymanie 10 s - okno wyjścia
         *hold_home_steps(app),
         *display_steps(app),
@@ -636,7 +644,12 @@ class Smoke(main.DzieciApp):
         steps = [
             lambda: setattr(main.device, "battery", lambda: {"level": 74}),
             lambda: self._update_battery(0),
-            lambda: check(self.battery_text == "74%", "poziom baterii nie został pokazany"),
+            lambda: check(self.battery_text == "74%" and not self.battery_charging
+                          and battery_label(self).text == "74%", "poziom baterii nie został pokazany"),
+            lambda: setattr(main.device, "battery", lambda: {"level": 75, "charging": True}),
+            lambda: self._update_battery(0),
+            lambda: check(battery_label(self).text.endswith("[/font] 75%"),
+                          f"brak błyskawicy przy ładowaniu: {battery_label(self).text!r}"),
             lambda: setattr(main.device, "battery", self.original_battery),
             lambda: check(sm.current == "start" and self.root.ids.rail.opacity == 1
                           and self.root.ids.rail.width == 128,

@@ -49,7 +49,7 @@ from kivy.clock import Clock  # noqa: E402
 from kivy.core.window import Window  # noqa: E402
 from kivy.lang import Builder  # noqa: E402
 from kivy.logger import Logger  # noqa: E402
-from kivy.properties import NumericProperty, StringProperty  # noqa: E402
+from kivy.properties import BooleanProperty, NumericProperty, StringProperty  # noqa: E402
 
 from dzieci import clocks  # noqa: E402 - klasy zegarów dla ekran.kv
 from dzieci.announce import DayAnnouncer  # noqa: E402
@@ -61,7 +61,7 @@ from dzieci.games.host import GamesHost  # noqa: E402
 from dzieci.music import MusicPlayer  # noqa: E402
 from dzieci import coloring  # noqa: E402,F401 - klasy kolorowanek dla kolorowanki.kv
 from dzieci import camera  # noqa: E402 - aparat (klasy dla aparat.kv, pauza i wznowienie)
-from dzieci import kiosklock  # noqa: E402
+from dzieci import fullsurface, kiosklock  # noqa: E402
 from kivy.uix.screenmanager import NoTransition  # noqa: E402
 from kiosk import device, icons, voice  # noqa: E402
 from kiosk.widgets.voice_dialog import VoiceDialog  # noqa: E402
@@ -115,13 +115,14 @@ class DzieciApp(GamesHost, App):
     child_name = StringProperty("")     # imię dziecka pod zegarami (tablet.json)
     app_version = StringProperty("")
     battery_text = StringProperty("")
+    battery_charging = BooleanProperty(False)   # błyskawica obok procentów baterii
 
     def build(self):
         Window.clearcolor = (0.10, 0.12, 0.19, 1)
         icons.register_font()
         self.app_version = device.app_version()
         self._update_battery(0)
-        Clock.schedule_interval(self._update_battery, 60)
+        Clock.schedule_interval(self._update_battery, 5)    # podłączenie ładowarki od razu widać
         for name in ("widgets.kv", "settings.kv", "voice_dialog.kv", "cast.kv"):
             Builder.load_file(str(KV_DIR / name))
         self.voice = None
@@ -183,6 +184,7 @@ class DzieciApp(GamesHost, App):
         else:
             if IS_ANDROID:
                 clocks.ntp.start()
+                fullsurface.fix_size()  # obraz na całym ekranie także po powrocie z gry z APK
             kiosklock.lock()            # tryb kiosku: Home i lista aplikacji nie wyprowadzają
         from kiosk.screensaver import ScreenSaver
         self.screensaver = ScreenSaver(lambda: self.nav("home"))
@@ -240,6 +242,7 @@ class DzieciApp(GamesHost, App):
         info = device.battery()
         level = info.get("level") if info else None
         self.battery_text = f"{level}%" if isinstance(level, int) else ""
+        self.battery_charging = bool(self.battery_text and info.get("charging"))
 
     def open_photo(self, position: int):
         self.root.ids.sm.get_screen("photos").start_position = position

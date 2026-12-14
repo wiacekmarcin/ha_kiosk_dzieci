@@ -43,6 +43,8 @@ declare -A ICONS=(
   [gra_mastermind]=1f7e2   # zielone kółko - zgadnij kolory
   [gra_labirynt]=1f9ed   # kompas - labirynt
   [gra_wyscigi]=1f3ce    # wyścigówka - Pixel Wheels (osobne APK)
+  [gra_sonic]=1f994      # jeż - Sonic (osobne APK)
+  [gra_surge]=1f407      # królik - Open Surge (osobne APK)
   # Memory: pary zwierzątek
   [mem_pies]=1f436 [mem_kot]=1f431 [mem_mysz]=1f42d [mem_chomik]=1f439
   [mem_krolik]=1f430 [mem_lis]=1f98a [mem_mis]=1f43b [mem_panda]=1f43c

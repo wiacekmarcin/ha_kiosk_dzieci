@@ -35,7 +35,11 @@ EXIT_HOLD_SECONDS = 10          # przytrzymanie przycisku domu otwiera okno wyj�
 PROGRESS_AFTER = 2              # s - od tej chwili widać pierścień postępu
 # gry instalowane osobno (APK), które wolno uruchomić w trybie kiosku - kafelki w menu Gry
 # (GameTile z package, GamesHost.launch_app); po wyjściu z gry wraca kiosk
-EXTERNAL_APPS = ["com.agateau.tinywheels.android"]     # Pixel Wheels - wyścigi (F-Droid)
+EXTERNAL_APPS = [
+    "com.agateau.tinywheels.android",       # Pixel Wheels - wyścigi (F-Droid)
+    "com.sega.sonic1px",                    # Sonic Classic 3.4.0 (ostatnia seria z biblioteką x86)
+    "org.opensurge2d.surgeengine",          # Open Surge (F-Droid, ARM przez libhoudini)
+]
 RELOCK_SECONDS = 2.0            # po powrocie do aplikacji przypięcie wraca po chwili
 RELEASE_FLAG = "zwolnij_kiosk"  # plik w katalogu plików aplikacji: koniec właściciela urządzenia
 ANDROID = platform == "android"
